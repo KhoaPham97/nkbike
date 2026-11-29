@@ -43,6 +43,15 @@ if (process.env.NODE_ENV === "development") {
 app.use(express.urlencoded({ limit: "50mb", extended: true }));
 app.use(express.json({ limit: "50mb" }));
 
+// Lightweight liveness endpoint for uptime monitoring. Keep it independent of MongoDB.
+app.get("/api/health", (_req, res) => {
+  res.status(200).json({
+    status: "ok",
+    service: "nkbike-api",
+    timestamp: new Date().toISOString(),
+  });
+});
+
 const authRoute = require("./src/routes/authRoute");
 const productRoute = require("./src/routes/productRoute");
 const userRoute = require("./src/routes/userRoute");
