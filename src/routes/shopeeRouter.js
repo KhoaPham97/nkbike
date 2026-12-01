@@ -5,6 +5,7 @@ const { auth, adminOnly } = require("../middlewares/auth");
 
 const shopeeController = require("../controllers/shopeeController");
 const shopeeOrderController = require("../controllers/shopeeOrderController");
+const shopeeRawDataBackfillController = require("../controllers/shopeeRawDataBackfillController");
 const shopeePrintController = require("../controllers/shopeePrintController");
 const shopeeOfficialPrintController = require("../controllers/shopeeOfficialPrintController");
 const shopeeStockController = require("../controllers/shopeeStockController");
@@ -58,6 +59,11 @@ router.patch("/chat/review-tasks/:taskId", ...adminAuth, shopeeChatReviewTaskCon
 // =====================================================
 
 router.get("/orders", ...adminAuth, shopeeOrderController.getOrdersAsync);
+
+// Đồng bộ RawData lịch sử theo từng trang; không chạy logic tồn kho.
+router.get("/rawdata-backfill/status", ...adminAuth, shopeeRawDataBackfillController.getRawDataBackfillStatus);
+router.post("/rawdata-backfill/start", ...adminAuth, shopeeRawDataBackfillController.startRawDataBackfill);
+router.post("/rawdata-backfill/run", ...adminAuth, shopeeRawDataBackfillController.runRawDataBackfillPage);
 
 // Lấy dữ liệu logistics chính thức từ Shopee để tự thiết kế vận đơn PDF.
 router.post(
