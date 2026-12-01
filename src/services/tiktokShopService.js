@@ -57,12 +57,18 @@ async function refreshAuthorization(authorization) {
   const auth = await TikTokAuthorization.findById(authorization._id).select("+accessToken +refreshToken");
   if (!auth?.refreshToken) throw new Error("Không tìm thấy refresh token TikTok Shop. Vui lòng kết nối lại.");
   const data = await tokenRequest("refresh", { refresh_token: auth.refreshToken, grant_type: "refresh_token" });
-  const accessExpires = Number(data.access_token_expire_in || data.access_token_expire_at || 0);
-  const refreshExpires = Number(data.refresh_token_expire_in || data.refresh_token_expire_at || 0);
+  const accessExpiresAt = data.access_token_expire_at
+    ? new Date(Number(data.access_token_expire_at) * 1000)
+    : new Date(Date.now() + Number(data.access_token_expire_in || 604800) * 1000);
+  const refreshExpiresAt = data.refresh_token_expire_at
+    ? new Date(Number(data.refresh_token_expire_at) * 1000)
+    : data.refresh_token_expire_in
+      ? new Date(Date.now() + Number(data.refresh_token_expire_in) * 1000)
+      : auth.refreshTokenExpiresAt;
   auth.accessToken = data.access_token;
   auth.refreshToken = data.refresh_token || auth.refreshToken;
-  auth.accessTokenExpiresAt = accessExpires > 0 ? new Date(accessExpires * 1000) : new Date(Date.now() + 7 * 86400000);
-  auth.refreshTokenExpiresAt = refreshExpires > 0 ? new Date(refreshExpires * 1000) : auth.refreshTokenExpiresAt;
+  auth.accessTokenExpiresAt = accessExpiresAt;
+  auth.refreshTokenExpiresAt = refreshExpiresAt;
   auth.grantedScopes = Array.isArray(data.granted_scopes) ? data.granted_scopes : auth.grantedScopes;
   auth.lastRefreshedAt = new Date();
   await auth.save();
