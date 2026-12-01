@@ -8,6 +8,7 @@ const shopeeRawDataBackfillSchema = new mongoose.Schema({
   windowFrom: { type: Number, required: true },
   windowTo: { type: Number, required: true },
   cursor: { type: String, default: "" },
+  processingAt: { type: Date, default: null },
   totalPages: { type: Number, default: 0 },
   scannedOrders: { type: Number, default: 0 },
   updatedOrders: { type: Number, default: 0 },
