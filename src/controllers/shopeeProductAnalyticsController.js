@@ -6,10 +6,17 @@ function parseLocalDate(value, endOfDay = false) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ""))) {
     throw new Error("Ngày phải có định dạng YYYY-MM-DD.");
   }
-  const date = new Date(`${value}T00:00:00+07:00`);
-  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value) {
+  const [year, month, day] = String(value).split("-").map(Number);
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    Number.isNaN(check.getTime()) ||
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
     throw new Error("Ngày thống kê không hợp lệ.");
   }
+  const date = new Date(`${value}T00:00:00+07:00`);
   if (endOfDay) date.setUTCDate(date.getUTCDate() + 1);
   return date;
 }
@@ -94,10 +101,7 @@ exports.getProductSalesAnalytics = async (req, res) => {
           products: [
             {
               $group: {
-                _id: {
-                  itemId: "$items.itemId",
-                  itemName: "$items.itemName",
-                },
+                _id: { $ifNull: ["$items.itemId", "$items.itemName"] },
                 itemId: { $first: "$items.itemId" },
                 itemName: { $first: "$items.itemName" },
                 itemSku: { $first: "$items.itemSku" },
