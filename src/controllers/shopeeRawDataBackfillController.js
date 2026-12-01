@@ -85,6 +85,13 @@ async function runRawDataBackfillPage(req, res) {
     if (!progress) return res.status(404).json({ success: false, message: "Chưa khởi tạo đồng bộ RawData." });
     if (progress.status === "completed") return res.json({ success: true, done: true, progress });
     if (progress.status !== "running") return res.status(409).json({ success: false, message: "Tiến trình không ở trạng thái chạy. Hãy khởi động lại." });
+    const lockTime = new Date(Date.now() - 10 * 60 * 1000);
+    const locked = await ShopeeRawDataBackfill.findOneAndUpdate(
+      { shopId, status: "running", $or: [{ processingAt: null }, { processingAt: { $lt: lockTime } }] },
+      { $set: { processingAt: new Date() } },
+      { new: true },
+    );
+    if (!locked) return res.status(409).json({ success: false, message: "Đang xử lý một trang dữ liệu của gian hàng này." });
 
     const page = await getShopeeOrders({
       shopId,
@@ -113,10 +120,13 @@ async function runRawDataBackfillPage(req, res) {
       for (const key of ["buyerUserId", "buyerUsername", "recipientName", "recipientPhone", "recipientAddress", "recipientProvince"]) {
         if (nonEmpty(fields[key])) set[key] = fields[key];
       }
+      const insertFields = Object.fromEntries(
+        Object.entries(fields).filter(([key]) => !Object.prototype.hasOwnProperty.call(set, key)),
+      );
       const result = await ShopeeOrder.updateOne(
         { shopId, orderSn },
         { $set: set, $setOnInsert: {
-          shopId, orderSn, ...fields,
+          shopId, orderSn, ...insertFields,
           // Backfill chỉ tạo bản ghi dữ liệu; tuyệt đối không thực hiện thao tác kho.
           stockStatus: "pending", stockDeducted: false, returnReceived: false,
         } },
@@ -128,6 +138,7 @@ async function runRawDataBackfillPage(req, res) {
 
     const scanned = list.length;
     const next = {
+      processingAt: null,
       cursor: page.more ? page.nextCursor || "" : "",
       totalPages: progress.totalPages + 1,
       scannedOrders: progress.scannedOrders + scanned,
@@ -158,7 +169,7 @@ async function runRawDataBackfillPage(req, res) {
     console.error("[Shopee RawData Backfill] Page failed:", error);
     const shopId = String(req.body.shopId || req.query.shopId || "").trim();
     if (shopId) await ShopeeRawDataBackfill.updateOne(
-      { shopId }, { $set: { status: "error", lastError: error.message || String(error), lastRunAt: new Date() } },
+      { shopId }, { $set: { processingAt: null, lastError: error.message || String(error), lastRunAt: new Date() } },
     ).catch(() => {});
     return res.status(500).json({ success: false, message: error.message || "Đồng bộ RawData thất bại." });
   }
