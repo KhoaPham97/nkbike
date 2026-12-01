@@ -142,9 +142,14 @@ function buildAuthorizationUrl(state) {
 async function searchOrders(shopId, { pageToken, startTime, endTime, pageSize = 100 } = {}) {
   const query = { page_size: Math.min(100, Math.max(1, Number(pageSize) || 100)), sort_field: "create_time", sort_order: "DESC" };
   if (pageToken) query.page_token = pageToken;
+  const now = Math.floor(Date.now() / 1000);
   const body = {};
   if (startTime) body.create_time_ge = Number(startTime);
   if (endTime) body.create_time_lt = Number(endTime);
+  if (!startTime && !endTime) {
+    body.update_time_ge = now - 7 * 24 * 60 * 60;
+    body.update_time_lt = now;
+  }
   return apiRequest({ path: "/order/202309/orders/search", method: "POST", shopId, query, body });
 }
 
