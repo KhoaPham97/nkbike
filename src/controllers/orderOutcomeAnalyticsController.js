@@ -66,10 +66,11 @@ exports.getOrderOutcomeByProvince = async (req, res) => {
     const deliveryFailedRecords = allReturnRecords.filter((record) => record.returnType === "DELIVERY_FAILED");
     const deliveryFailedQty = deliveryFailedRecords.reduce((sum, record) =>
       sum + (record.items || []).reduce((itemSum, item) => itemSum + qty(item.requestedQty), 0), 0);
-    const receivedButZeroQtyCases = activeReturns.filter((record) =>
+    const receivedButZeroQtyRecords = activeReturns.filter((record) =>
       (record.status === "RECEIVED" || record.warehouseStatus === "received" || record.isReceived === true) &&
       (record.items || []).every((item) => qty(item.receivedQty) === 0)
     );
+    const receivedButZeroQtyCases = receivedButZeroQtyRecords.length;
     const returnsByOrder = new Map();
     for (const record of activeReturns) {
       const key = clean(record.orderSn);
@@ -204,13 +205,20 @@ exports.getOrderOutcomeByProvince = async (req, res) => {
           cancelledCases: cancelledOrders,
           deliveryFailedCases: deliveryFailedRecords.length,
           deliveryFailedQty,
-          receivedButZeroQtyCases: receivedButZeroQtyCases.length,
+          receivedButZeroQtyCases,
         },
         cancellationRate: rate(cancelledOrders, orders.length),
         returnRate: rate(returnedOrders, orders.length),
         provinceStats: provinces,
         buyerStats: buyers,
         productStats: products,
+        receivedButZeroQtyDetails: receivedButZeroQtyRecords.map((record) => ({
+          returnSn: record.returnSn,
+          orderSn: record.orderSn,
+          status: record.status,
+          shopeeReturnStatus: record.shopeeReturnStatus,
+          requestedQty: (record.items || []).reduce((sum, item) => sum + qty(item.requestedQty), 0),
+        })),
         returnStatusAudit: activeReturns.reduce((acc, record) => {
           const status = clean(record.status || record.shopeeReturnStatus || record.shopeeStatus) || "UNKNOWN";
           acc[status] = (acc[status] || 0) + 1;
