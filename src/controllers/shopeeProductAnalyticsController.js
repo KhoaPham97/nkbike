@@ -78,7 +78,12 @@ exports.getProductSalesAnalytics = async (req, res) => {
               0,
               { $subtract: [
                 { $ifNull: ["$items.quantity", 0] },
-                { $ifNull: ["$items.returnedQty", 0] },
+                {
+                  $divide: [
+                    { $ifNull: ["$items.returnedQty", 0] },
+                    { $max: [0.000001, { $ifNull: ["$items.quantityMultiplier", 1] }] },
+                  ],
+                },
               ] },
             ],
           },
