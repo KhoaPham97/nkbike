@@ -13,7 +13,7 @@ const adminRedirect = () => process.env.TIKTOK_ADMIN_REDIRECT_URL || "https://nk
 
 function money(value) {
   if (value == null) return 0;
-  const number = Number(typeof value === "object" ? value.amount : value);
+  const number = Number(typeof value === "object" ? (value.amount ?? value.value ?? value.sale_price ?? 0) : value);
   return Number.isFinite(number) ? number : 0;
 }
 
@@ -159,9 +159,23 @@ exports.syncOrders = async (req, res) => {
   const result = await service.searchOrders(shopId, { pageToken: req.body.pageToken, startTime: req.body.startTime, endTime: req.body.endTime, pageSize: req.body.pageSize || 100 });
   const rows = result.orders || [];
   let saved = 0;
+  const skuIds = [...new Set(rows.flatMap((row) => (row.line_items || row.items || []).map((item) => String(item.sku_id || "")).filter(Boolean)))];
+  const skuMappings = skuIds.length
+    ? await TikTokSkuMapping.find({ shopId, skuId: { $in: skuIds }, isActive: true }).lean()
+    : [];
+  const mappingBySku = new Map(skuMappings.map((item) => [String(item.skuId), item]));
   for (const row of rows) {
     const normalized = normalizeOrder(shopId, row);
     if (!normalized.orderId) continue;
+    normalized.items = normalized.items.map((item) => {
+      const mapping = mappingBySku.get(String(item.skuId));
+      return mapping ? {
+        ...item,
+        productIdInternal: mapping.internalProductId,
+        variantCode: mapping.variantCode,
+        mappingStatus: "mapped",
+      } : item;
+    });
     await TikTokOrder.findOneAndUpdate({ shopId, orderId: normalized.orderId }, { $set: normalized }, { upsert: true, new: true });
     saved += 1;
   }
