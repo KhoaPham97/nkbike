@@ -71,7 +71,7 @@ exports.getOrderOutcomeByProvince = async (req, res) => {
       record.isInspected !== true &&
       (record.items || []).every((item) => qty(item.receivedQty) === 0)
     );
-    const receivedPendingInspectionCases = receivedButZeroQtyRecords.length;
+    const receivedPendingInspectionCases = receivedPendingInspectionRecords.length;
     const returnsByOrder = new Map();
     for (const record of activeReturns) {
       const key = clean(record.orderSn);
@@ -206,14 +206,14 @@ exports.getOrderOutcomeByProvince = async (req, res) => {
           cancelledCases: cancelledOrders,
           deliveryFailedCases: deliveryFailedRecords.length,
           deliveryFailedQty,
-          receivedButZeroQtyCases,
+          receivedPendingInspectionCases,
         },
         cancellationRate: rate(cancelledOrders, orders.length),
         returnRate: rate(returnedOrders, orders.length),
         provinceStats: provinces,
         buyerStats: buyers,
         productStats: products,
-        receivedPendingInspectionDetails: receivedButZeroQtyRecords.map((record) => ({
+        receivedPendingInspectionDetails: receivedPendingInspectionRecords.map((record) => ({
           returnSn: record.returnSn,
           orderSn: record.orderSn,
           status: record.status,
