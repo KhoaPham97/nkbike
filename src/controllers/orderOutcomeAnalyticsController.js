@@ -27,6 +27,18 @@ const getBuyer = (order = {}) => {
   };
 };
 
+const getProvince = (order = {}) => {
+  const raw = order.rawData || {};
+  const recipient = raw.recipient_address || raw.recipientAddress || {};
+  return clean(
+    order.recipientProvince ||
+    recipient.state ||
+    recipient.province ||
+    recipient.province_name ||
+    "Không xác định"
+  ) || "Không xác định";
+};
+
 const getProductKey = (item = {}) =>
   clean(item.productId || item.itemId || item.variationSku || item.itemSku || item.itemName || "unknown");
 
@@ -44,7 +56,7 @@ exports.getOrderOutcomeByProvince = async (req, res) => {
 
     // Chỉ truy vấn ShopeeOrder; tuyệt đối không gộp đơn nội bộ.
     const shopeeOrders = await ShopeeOrder.find({ createTime: { $gte: start, $lte: end } })
-      .select("orderSn orderStatus buyerUserId buyerUsername items createTime rawData")
+      .select("orderSn orderStatus buyerUserId buyerUsername recipientProvince items createTime rawData")
       .lean();
 
     const orderSns = shopeeOrders.map((order) => order.orderSn).filter(Boolean);
@@ -63,6 +75,7 @@ exports.getOrderOutcomeByProvince = async (req, res) => {
     });
 
     const byBuyer = new Map();
+    const byProvince = new Map();
     const byProduct = new Map();
     let cancelledOrders = 0;
     let returnedOrders = 0;
@@ -76,6 +89,20 @@ exports.getOrderOutcomeByProvince = async (req, res) => {
       const returned = orderReturns.length > 0;
       if (cancelled) cancelledOrders += 1;
       if (returned) returnedOrders += 1;
+
+      const province = getProvince(order);
+      const provinceRow = byProvince.get(province) || {
+        province,
+        totalOrders: 0,
+        cancelledOrders: 0,
+        returnedOrders: 0,
+        orderSns: [],
+      };
+      provinceRow.totalOrders += 1;
+      if (cancelled) provinceRow.cancelledOrders += 1;
+      if (returned) provinceRow.returnedOrders += 1;
+      provinceRow.orderSns.push(orderSn);
+      byProvince.set(province, provinceRow);
 
       const buyer = getBuyer(order);
       const buyerRow = byBuyer.get(buyer.key) || {
@@ -137,6 +164,16 @@ exports.getOrderOutcomeByProvince = async (req, res) => {
       returnRate: rate(row.returnedOrders, row.totalOrders),
     })).sort((a, b) => (b.returnRate + b.cancellationRate) - (a.returnRate + a.cancellationRate));
 
+    const provinces = [...byProvince.values()].map((row) => ({
+      ...row,
+      cancellationRate: rate(row.cancelledOrders, row.totalOrders),
+      returnRate: rate(row.returnedOrders, row.totalOrders),
+      outcomeRate: rate(row.cancelledOrders + row.returnedOrders, row.totalOrders),
+    })).sort((a, b) =>
+      b.totalOrders - a.totalOrders ||
+      (b.cancelledOrders + b.returnedOrders) - (a.cancelledOrders + a.returnedOrders)
+    );
+
     const products = [...byProduct.values()].map((row) => ({
       ...row,
       returnRate: rate(row.returnedQty, row.soldQty),
@@ -156,6 +193,7 @@ exports.getOrderOutcomeByProvince = async (req, res) => {
         totals,
         cancellationRate: rate(cancelledOrders, shopeeOrders.length),
         returnRate: rate(returnedOrders, shopeeOrders.length),
+        provinceStats: provinces,
         buyerStats: buyers,
         productStats: products,
         period: { fromDate: start, toDate: end },
