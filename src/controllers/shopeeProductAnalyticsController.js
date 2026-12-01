@@ -2,6 +2,17 @@ const ShopeeOrder = require("../models/ShopeeOrder");
 
 const TIME_ZONE = "Asia/Ho_Chi_Minh";
 
+function formatDateInTimeZone(date) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: TIME_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
 function parseLocalDate(value, endOfDay = false) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ""))) {
     throw new Error("Ngày phải có định dạng YYYY-MM-DD.");
@@ -32,10 +43,10 @@ exports.getProductSalesAnalytics = async (req, res) => {
     }
 
     const now = new Date();
-    const today = new Intl.DateTimeFormat("en-CA", { timeZone: TIME_ZONE }).format(now);
+    const today = formatDateInTimeZone(now);
     const defaultFromDate = new Date(`${today}T00:00:00+07:00`);
     defaultFromDate.setUTCDate(defaultFromDate.getUTCDate() - 29);
-    const defaultFrom = new Intl.DateTimeFormat("en-CA", { timeZone: TIME_ZONE }).format(defaultFromDate);
+    const defaultFrom = formatDateInTimeZone(defaultFromDate);
 
     const fromValue = String(req.query.from || defaultFrom);
     const toValue = String(req.query.to || today);
