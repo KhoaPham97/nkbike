@@ -221,6 +221,15 @@ exports.syncReturns = async (req, res) => {
   return res.json({ success: true, fetched: rows.length, saved, nextPageToken: result.next_page_token || "" });
 };
 
+exports.getInternalProducts = async (_req, res) => {
+  const products = await Product.find({ isVisible: { $ne: false } })
+    .select("title variants")
+    .sort({ title: 1 })
+    .limit(1000)
+    .lean();
+  return res.json({ success: true, products });
+};
+
 exports.getMappings = async (req, res) => {
   const mappings = await TikTokSkuMapping.find({ shopId: String(req.query.shopId || "") }).populate("internalProductId", "title variants").lean();
   return res.json({ success: true, mappings });
