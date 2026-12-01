@@ -58,7 +58,7 @@ exports.getOrderOutcomeByProvince = async (req, res) => {
           shopId,
           orderSn: { $in: orderSns },
           returnType: { $in: ["CUSTOMER_RETURN", "DELIVERY_FAILED"] },
-        }).select("shopId orderSn returnSn returnType status shopeeReturnStatus shopeeStatus warehouseStatus buyerUsername items requestedShopeeQty totalRequestedQty totalReceivedQty createTime updateTime").lean()
+        }).select("shopId orderSn returnSn returnType status shopeeReturnStatus shopeeStatus warehouseStatus isInspected isReceived buyerUsername items requestedShopeeQty totalRequestedQty totalReceivedQty createTime updateTime").lean()
       : [];
 
     const returnRecords = allReturnRecords.filter((record) => record.returnType === "CUSTOMER_RETURN");
@@ -66,11 +66,12 @@ exports.getOrderOutcomeByProvince = async (req, res) => {
     const deliveryFailedRecords = allReturnRecords.filter((record) => record.returnType === "DELIVERY_FAILED");
     const deliveryFailedQty = deliveryFailedRecords.reduce((sum, record) =>
       sum + (record.items || []).reduce((itemSum, item) => itemSum + qty(item.requestedQty), 0), 0);
-    const receivedButZeroQtyRecords = activeReturns.filter((record) =>
+    const receivedPendingInspectionRecords = activeReturns.filter((record) =>
       (record.status === "RECEIVED" || record.warehouseStatus === "received" || record.isReceived === true) &&
+      record.isInspected !== true &&
       (record.items || []).every((item) => qty(item.receivedQty) === 0)
     );
-    const receivedButZeroQtyCases = receivedButZeroQtyRecords.length;
+    const receivedPendingInspectionCases = receivedButZeroQtyRecords.length;
     const returnsByOrder = new Map();
     for (const record of activeReturns) {
       const key = clean(record.orderSn);
@@ -212,7 +213,7 @@ exports.getOrderOutcomeByProvince = async (req, res) => {
         provinceStats: provinces,
         buyerStats: buyers,
         productStats: products,
-        receivedButZeroQtyDetails: receivedButZeroQtyRecords.map((record) => ({
+        receivedPendingInspectionDetails: receivedButZeroQtyRecords.map((record) => ({
           returnSn: record.returnSn,
           orderSn: record.orderSn,
           status: record.status,
