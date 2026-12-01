@@ -21,10 +21,7 @@ const allowedOrigins = new Set([
 
 const corsOptions = {
   origin(origin, callback) {
-    // Allow non-browser/server-to-server requests that do not send Origin.
-    if (!origin || allowedOrigins.has(origin)) {
-      return callback(null, true);
-    }
+    if (!origin || allowedOrigins.has(origin)) return callback(null, true);
     return callback(new Error(`CORS blocked origin: ${origin}`));
   },
   credentials: true,
@@ -36,14 +33,19 @@ const corsOptions = {
 
 app.use(cors(corsOptions));
 
-if (process.env.NODE_ENV === "development") {
-  app.use(morgan("dev"));
-}
+if (process.env.NODE_ENV === "development") app.use(morgan("dev"));
 
 app.use(express.urlencoded({ limit: "50mb", extended: true }));
-app.use(express.json({ limit: "50mb" }));
+// Preserve the exact TikTok webhook bytes for HMAC verification before JSON parsing.
+app.use(express.json({
+  limit: "50mb",
+  verify(req, _res, buffer) {
+    if (req.originalUrl.startsWith("/api/tiktok/webhooks")) {
+      req.rawBody = Buffer.from(buffer);
+    }
+  },
+}));
 
-// Lightweight liveness endpoint for uptime monitoring. Keep it independent of MongoDB.
 app.get("/api/health", (_req, res) => {
   res.status(200).json({
     status: "ok",
@@ -76,11 +78,10 @@ const skuRoutes = require("./src/routes/skuRoutes");
 const shopeeReviewRoutes = require("./src/routes/shopeeReviewRoutes");
 const mediaRoutes = require("./src/routes/mediaRoute");
 const orderOutcomeAnalyticsRoute = require("./src/routes/orderOutcomeAnalyticsRoute");
+const tiktokShopRouter = require("./src/routes/tiktokShopRouter");
 
-// Connect to MongoDB
 require("./src/db/mongoose");
 
-// Connect routes
 app.use(authRoute);
 app.use("/api", categoryRoute);
 app.use(productRoute);
@@ -88,7 +89,6 @@ app.use(userRoute);
 app.use(cartRoute);
 app.use(stripeCheckoutRoute);
 app.use(paypalCheckoutRoute);
-// Keep the singular route for existing clients and expose the plural alias used by Zalo.
 app.use("/api/order", orderRoute);
 app.use("/api/admin/order-outcomes", orderOutcomeAnalyticsRoute);
 app.use("/api/orders", orderRoute);
@@ -106,6 +106,7 @@ app.use("/api/shopee/management", shopeeManagementRouter);
 app.use("/api/shopee/inventory", shopeeInventoryRouter);
 app.use("/api/admin/sku", skuRoutes);
 app.use("/api/shopee/reviews", shopeeReviewRoutes);
+app.use("/api/tiktok", tiktokShopRouter);
 app.use("/api/media", mediaRoutes);
 
 module.exports = app;
