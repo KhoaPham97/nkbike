@@ -19,6 +19,7 @@ router.get("/products", ...admin, controller.getProducts);
 router.post("/products/sync", ...admin, controller.syncProducts);
 router.get("/returns", ...admin, controller.getReturns);
 router.post("/returns/sync", ...admin, controller.syncReturns);
+router.get("/internal-products", ...admin, controller.getInternalProducts);
 router.get("/sku-mappings", ...admin, controller.getMappings);
 router.post("/sku-mappings", ...admin, controller.saveMapping);
 router.post("/stock-sync/run", ...admin, controller.syncStock);
