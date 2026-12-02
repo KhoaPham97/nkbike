@@ -64,6 +64,10 @@ exports.getOrderOutcomeByProvince = async (req, res) => {
     const returnRecords = allReturnRecords.filter((record) => record.returnType === "CUSTOMER_RETURN");
     const activeReturns = returnRecords.filter(isActiveCustomerReturn);
     const deliveryFailedRecords = allReturnRecords.filter((record) => record.returnType === "DELIVERY_FAILED");
+    const deliveryFailedQty = deliveryFailedRecords.reduce((sum, record) =>
+      sum + (record.items || []).reduce((itemSum, item) => itemSum + qty(item.requestedQty || item.requestedShopeeQty), 0), 0);
+    const failedOrderSns = new Set(deliveryFailedRecords.map((record) => clean(record.orderSn)).filter(Boolean));
+    const failedPackageSns = new Set(deliveryFailedRecords.map((record) => clean(record.returnSn)).filter(Boolean));
     const receivedPendingInspectionRecords = activeReturns.filter((record) =>
       (record.status === "RECEIVED" || record.warehouseStatus === "received" || record.isReceived === true) &&
       record.isInspected !== true &&
@@ -170,16 +174,49 @@ exports.getOrderOutcomeByProvince = async (req, res) => {
       byProvince.set(province, provinceRow);
     }
 
+    // Phân bổ số liệu giao thất bại theo tỉnh và sản phẩm, tách biệt hủy/trả.
+    const orderBySn = new Map(orders.map((order) => [clean(order.orderSn), order]));
+    const provinceFailedOrders = new Map();
+    for (const record of deliveryFailedRecords) {
+      const order = orderBySn.get(clean(record.orderSn));
+      const province = order ? getProvince(order) : "Không xác định";
+      const provinceRow = byProvince.get(province) || {
+        province, totalOrders: 0, cancelledOrders: 0, returnedOrders: 0,
+        cancelledQty: 0, returnedRequestedQty: 0, returnedReceivedQty: 0,
+      };
+      provinceRow.deliveryFailedCases = (provinceRow.deliveryFailedCases || 0) + 1;
+      provinceRow.deliveryFailedQty = (provinceRow.deliveryFailedQty || 0) +
+        (record.items || []).reduce((sum, item) => sum + qty(item.requestedQty || item.requestedShopeeQty), 0);
+      const provinceOrderSet = provinceFailedOrders.get(province) || new Set();
+      if (clean(record.orderSn)) provinceOrderSet.add(clean(record.orderSn));
+      provinceFailedOrders.set(province, provinceOrderSet);
+      byProvince.set(province, provinceRow);
+
+      for (const failedItem of record.items || []) {
+        const productRow = [...byProduct.values()].find((candidate) =>
+          clean(candidate.itemId) === clean(failedItem.itemId) &&
+          (!clean(failedItem.modelId) || clean(candidate.modelId) === clean(failedItem.modelId)));
+        if (productRow) {
+          productRow.deliveryFailedQty = (productRow.deliveryFailedQty || 0) +
+            qty(failedItem.requestedQty || failedItem.requestedShopeeQty);
+        }
+      }
+    }
+
     const products = [...byProduct.values()].map((row) => ({
       ...row,
       netSoldQty: Math.max(0, row.orderedQty - row.cancelledQty),
       returnRate: rate(row.returnedRequestedQty, Math.max(0, row.orderedQty - row.cancelledQty)),
+      deliveryFailedQty: qty(row.deliveryFailedQty),
     })).sort((a, b) => b.cancelledQty + b.returnedRequestedQty - (a.cancelledQty + a.returnedRequestedQty));
 
     const provinces = [...byProvince.values()].map((row) => ({
       ...row,
       cancellationRate: rate(row.cancelledOrders, row.totalOrders),
       returnRate: rate(row.returnedOrders, row.totalOrders),
+      deliveryFailedCases: qty(row.deliveryFailedCases),
+      deliveryFailedOrders: qty(provinceFailedOrders.get(row.province)?.size),
+      deliveryFailedQty: qty(row.deliveryFailedQty),
       outcomeRate: rate(row.cancelledOrders + row.returnedOrders, row.totalOrders),
     })).sort((a, b) => (b.cancelledOrders + b.returnedOrders) - (a.cancelledOrders + a.returnedOrders));
 
@@ -204,6 +241,8 @@ exports.getOrderOutcomeByProvince = async (req, res) => {
           returnCases: activeReturns.length,
           cancelledCases: cancelledOrders,
           deliveryFailedCases: deliveryFailedRecords.length,
+          deliveryFailedOrders: failedOrderSns.size,
+          deliveryFailedPackages: failedPackageSns.size,
           deliveryFailedQty,
           receivedPendingInspectionCases,
         },
