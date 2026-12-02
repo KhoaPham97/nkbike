@@ -64,8 +64,6 @@ exports.getOrderOutcomeByProvince = async (req, res) => {
     const returnRecords = allReturnRecords.filter((record) => record.returnType === "CUSTOMER_RETURN");
     const activeReturns = returnRecords.filter(isActiveCustomerReturn);
     const deliveryFailedRecords = allReturnRecords.filter((record) => record.returnType === "DELIVERY_FAILED");
-    const deliveryFailedQty = deliveryFailedRecords.reduce((sum, record) =>
-      sum + (record.items || []).reduce((itemSum, item) => itemSum + qty(item.requestedQty), 0), 0);
     const receivedPendingInspectionRecords = activeReturns.filter((record) =>
       (record.status === "RECEIVED" || record.warehouseStatus === "received" || record.isReceived === true) &&
       record.isInspected !== true &&
@@ -123,6 +121,7 @@ exports.getOrderOutcomeByProvince = async (req, res) => {
           key,
           productId: item.productId || null,
           itemId: clean(item.itemId),
+          modelId: clean(item.modelId),
           itemSku: clean(item.variationSku || item.itemSku),
           productName: clean(item.itemName) || "Sản phẩm chưa có tên",
           modelName: clean(item.modelName),
