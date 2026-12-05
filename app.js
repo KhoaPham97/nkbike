@@ -79,6 +79,7 @@ const shopeeReviewRoutes = require("./src/routes/shopeeReviewRoutes");
 const mediaRoutes = require("./src/routes/mediaRoute");
 const orderOutcomeAnalyticsRoute = require("./src/routes/orderOutcomeAnalyticsRoute");
 const tiktokShopRouter = require("./src/routes/tiktokShopRouter");
+const taxRoutes = require("./src/routes/taxRoutes");
 
 require("./src/db/mongoose");
 
@@ -107,6 +108,7 @@ app.use("/api/shopee/inventory", shopeeInventoryRouter);
 app.use("/api/admin/sku", skuRoutes);
 app.use("/api/shopee/reviews", shopeeReviewRoutes);
 app.use("/api/tiktok", tiktokShopRouter);
+app.use("/api/tax", taxRoutes);
 app.use("/api/media", mediaRoutes);
 
 module.exports = app;
