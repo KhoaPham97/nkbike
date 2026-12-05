@@ -1,0 +1,10 @@
+const express = require("express");
+const router = express.Router();
+const { auth, adminOnly } = require("../middlewares/auth");
+const controller = require("../controllers/taxController");
+router.use(auth, adminOnly);
+router.get("/overview", controller.getOverview);
+router.post("/sync", controller.syncSources);
+router.patch("/entries/:id", controller.updateEntry);
+router.put("/profiles/:profileType", controller.updateProfile);
+module.exports = router;
