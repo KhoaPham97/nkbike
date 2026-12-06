@@ -272,3 +272,143 @@ exports.getOrderOutcomeByProvince = async (req, res) => {
     return res.status(500).json({ success: false, message: "Không thể tải thống kê hủy/trả hàng." });
   }
 };
+
+
+// =====================================================
+// PRODUCT ORDER DETAILS
+// GET /admin/order-outcomes/products/orders
+// =====================================================
+exports.getProductOrderDetails = async (req, res) => {
+  try {
+    const shopId = clean(req.query.shopId || req.query.shop_id);
+    if (!shopId) return res.status(400).json({ success: false, message: "Vui lòng chọn shop Shopee." });
+
+    const itemId = clean(req.query.itemId);
+    const modelId = clean(req.query.modelId);
+    const productId = clean(req.query.productId);
+    const sku = clean(req.query.itemSku);
+    if (!itemId && !productId && !sku) {
+      return res.status(400).json({ success: false, message: "Thiếu định danh sản phẩm." });
+    }
+
+    const fromDate = req.query.fromDate ? new Date(req.query.fromDate) : new Date(new Date().getFullYear(), 0, 1);
+    const toDate = req.query.toDate ? new Date(new Date(req.query.toDate).setHours(23, 59, 59, 999)) : new Date();
+    if (Number.isNaN(fromDate.getTime()) || Number.isNaN(toDate.getTime()) || fromDate > toDate) {
+      return res.status(400).json({ success: false, message: "Khoảng ngày không hợp lệ." });
+    }
+
+    const itemMatch = {};
+    if (itemId) itemMatch.itemId = itemId;
+    if (modelId) itemMatch.modelId = modelId;
+    if (productId) itemMatch.productId = productId;
+    if (sku) itemMatch.$or = [{ variationSku: sku }, { itemSku: sku }];
+    const orderQuery = {
+      shopId,
+      createTime: { $gte: fromDate, $lte: toDate },
+      items: { $elemMatch: itemMatch },
+    };
+    const keyword = clean(req.query.keyword);
+    if (keyword) orderQuery.orderSn = { $regex: keyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), $options: "i" };
+
+    const orders = await ShopeeOrder.find(orderQuery)
+      .select("shopId orderSn orderStatus createTime items")
+      .sort({ createTime: -1 })
+      .lean();
+    const orderSns = orders.map((order) => clean(order.orderSn)).filter(Boolean);
+    const returnRecords = orderSns.length ? await ShopeeReturn.find({
+      shopId,
+      orderSn: { $in: orderSns },
+      returnType: { $in: ["CUSTOMER_RETURN", "DELIVERY_FAILED"] },
+    }).select("orderSn returnSn returnType status shopeeReturnStatus shopeeStatus refundAmount items").lean() : [];
+
+    const recordsByOrder = new Map();
+    for (const record of returnRecords) {
+      const key = clean(record.orderSn);
+      if (!recordsByOrder.has(key)) recordsByOrder.set(key, []);
+      recordsByOrder.get(key).push(record);
+    }
+
+    const terminalStatuses = ["CANCELLED", "CANCEL", "REJECTED", "REQUEST_CANCELLED", "CANCELLED_BY_BUYER"];
+    const rows = [];
+    for (const order of orders) {
+      const matchingItems = (order.items || []).filter((item) =>
+        (!itemId || clean(item.itemId) === itemId) &&
+        (!modelId || clean(item.modelId) === modelId) &&
+        (!productId || clean(item.productId) === productId) &&
+        (!sku || clean(item.variationSku || item.itemSku) === sku)
+      );
+      for (const item of matchingItems) {
+        const records = recordsByOrder.get(clean(order.orderSn)) || [];
+        const customerReturns = records.filter((record) => {
+          if (record.returnType !== "CUSTOMER_RETURN") return false;
+          const statuses = [record.status, record.shopeeReturnStatus, record.shopeeStatus].map((v) => clean(v).toUpperCase());
+          return !statuses.some((status) => terminalStatuses.includes(status));
+        });
+        const deliveryFailures = records.filter((record) => record.returnType === "DELIVERY_FAILED");
+        const matchingReturnItems = customerReturns.flatMap((record) =>
+          (record.items || []).filter((returnedItem) => matchesReturnItem(item, returnedItem)).map((returnedItem) => ({ record, item: returnedItem }))
+        );
+        const matchingFailedItems = deliveryFailures.flatMap((record) =>
+          (record.items || []).filter((failedItem) => matchesReturnItem(item, failedItem)).map((failedItem) => ({ record, item: failedItem }))
+        );
+        const orderedQty = qty(item.quantity);
+        const returnedRequestedQty = Math.min(orderedQty, matchingReturnItems.reduce((sum, entry) => sum + qty(entry.item.requestedQty || entry.item.requestedShopeeQty), 0));
+        const returnedReceivedQty = Math.min(returnedRequestedQty, matchingReturnItems.reduce((sum, entry) => sum + qty(entry.item.receivedQty), 0));
+        const deliveryFailedQty = Math.min(orderedQty, matchingFailedItems.reduce((sum, entry) => sum + qty(entry.item.requestedQty || entry.item.requestedShopeeQty), 0));
+        const refundAmount = customerReturns.reduce((sum, record) => sum + qty(record.refundAmount), 0);
+        const cancelled = isCancelled(order.orderStatus);
+        const status = cancelled ? "CANCELLED" : returnedRequestedQty > 0 ? (refundAmount > 0 ? "REFUNDED" : "RETURNED") : deliveryFailedQty > 0 ? "DELIVERY_FAILED" : clean(order.orderStatus).toUpperCase() || "UNKNOWN";
+        const requestedRecords = [...new Map(matchingReturnItems.map((entry) => [entry.record.returnSn, entry.record])).values()];
+        rows.push({
+          orderSn: clean(order.orderSn),
+          createTime: order.createTime,
+          orderStatus: clean(order.orderStatus),
+          productName: clean(item.itemName) || "Sản phẩm chưa có tên",
+          modelName: clean(item.modelName),
+          itemSku: clean(item.variationSku || item.itemSku),
+          quantity: orderedQty,
+          unitPrice: qty(item.unitPrice),
+          totalPrice: qty(item.totalPrice || item.unitPrice * orderedQty),
+          cancelledQty: cancelled ? orderedQty : 0,
+          returnedRequestedQty,
+          returnedReceivedQty,
+          deliveryFailedQty,
+          refundAmount,
+          returnSns: requestedRecords.map((record) => record.returnSn).filter(Boolean),
+          returnStatus: requestedRecords.map((record) => clean(record.shopeeReturnStatus || record.status)).filter(Boolean).join(", "),
+          status,
+        });
+      }
+    }
+
+    const filterStatus = clean(req.query.status).toUpperCase();
+    const filtered = rows.filter((row) => {
+      if (filterStatus === "CANCELLED") return row.cancelledQty > 0;
+      if (filterStatus === "RETURNED") return row.returnedRequestedQty > 0;
+      if (filterStatus === "REFUNDED") return row.returnedRequestedQty > 0 && row.refundAmount > 0;
+      if (filterStatus === "DELIVERY_FAILED") return row.deliveryFailedQty > 0;
+      return true;
+    });
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
+    const total = filtered.length;
+    const pageRows = filtered.slice((page - 1) * limit, page * limit);
+
+    return res.json({
+      success: true,
+      data: pageRows,
+      pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
+      totals: {
+        quantity: filtered.reduce((sum, row) => sum + row.quantity, 0),
+        cancelledQty: filtered.reduce((sum, row) => sum + row.cancelledQty, 0),
+        returnedRequestedQty: filtered.reduce((sum, row) => sum + row.returnedRequestedQty, 0),
+        returnedReceivedQty: filtered.reduce((sum, row) => sum + row.returnedReceivedQty, 0),
+        deliveryFailedQty: filtered.reduce((sum, row) => sum + row.deliveryFailedQty, 0),
+        refundAmount: filtered.reduce((sum, row) => sum + row.refundAmount, 0),
+      },
+    });
+  } catch (error) {
+    console.error("PRODUCT ORDER DETAILS:", error);
+    return res.status(500).json({ success: false, message: "Không thể tải chi tiết đơn hàng theo sản phẩm." });
+  }
+};
