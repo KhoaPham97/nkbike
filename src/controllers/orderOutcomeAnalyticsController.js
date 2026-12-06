@@ -352,8 +352,10 @@ exports.getProductOrderDetails = async (req, res) => {
           (record.items || []).filter((failedItem) => matchesReturnItem(item, failedItem)).map((failedItem) => ({ record, item: failedItem }))
         );
         const orderedQty = qty(item.quantity);
-        const returnedRequestedQty = Math.min(orderedQty, matchingReturnItems.reduce((sum, entry) => sum + qty(entry.item.requestedQty || entry.item.requestedShopeeQty), 0));
-        const returnedReceivedQty = Math.min(returnedRequestedQty, matchingReturnItems.reduce((sum, entry) => sum + qty(entry.item.receivedQty), 0));
+        const returnedReceivedRaw = Math.max(qty(item.returnedQty), matchingReturnItems.reduce((sum, entry) => sum + qty(entry.item.receivedQty), 0));
+        const returnedRequestedRaw = Math.max(returnedReceivedRaw, matchingReturnItems.reduce((sum, entry) => sum + qty(entry.item.requestedQty || entry.item.requestedShopeeQty), 0));
+        const returnedRequestedQty = Math.min(orderedQty, returnedRequestedRaw);
+        const returnedReceivedQty = Math.min(returnedRequestedQty, returnedReceivedRaw);
         const deliveryFailedQty = Math.min(orderedQty, matchingFailedItems.reduce((sum, entry) => sum + qty(entry.item.requestedQty || entry.item.requestedShopeeQty), 0));
         const refundAmount = customerReturns.reduce((sum, record) => sum + qty(record.refundAmount), 0);
         const cancelled = isCancelled(order.orderStatus);
