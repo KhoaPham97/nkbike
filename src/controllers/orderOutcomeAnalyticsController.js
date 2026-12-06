@@ -308,7 +308,7 @@ exports.getProductOrderDetails = async (req, res) => {
       items: { $elemMatch: itemMatch },
     };
     const keyword = clean(req.query.keyword);
-    if (keyword) orderQuery.orderSn = { $regex: keyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), $options: "i" };
+    if (keyword) orderQuery.orderSn = { $regex: escapeRegex(keyword), $options: "i" };
 
     const orders = await ShopeeOrder.find(orderQuery)
       .select("shopId orderSn orderStatus createTime items")
