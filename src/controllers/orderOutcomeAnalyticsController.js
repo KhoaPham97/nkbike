@@ -387,6 +387,7 @@ exports.getProductOrderDetails = async (req, res) => {
     const filtered = rows.filter((row) => {
       if (filterStatus === "CANCELLED") return row.cancelledQty > 0;
       if (filterStatus === "RETURNED") return row.returnedRequestedQty > 0;
+      if (filterStatus === "RETURN_RECEIVED") return row.returnedReceivedQty > 0;
       if (filterStatus === "REFUNDED") return row.returnedRequestedQty > 0 && row.refundAmount > 0;
       if (filterStatus === "DELIVERY_FAILED") return row.deliveryFailedQty > 0;
       return true;
