@@ -77,4 +77,18 @@ module.exports = {
       res.status(500).json({ success: false, message: "Không thể kiểm tra trước cảnh báo." });
     }
   },
+  async testZalo(req, res) {
+    try {
+      const { deliverToZaloGroup } = require("../jobs/lowStockAlertJob");
+      const result = await deliverToZaloGroup("✅ NHẬT KHANG BIKE – Tin nhắn kiểm tra kết nối Zalo. Hệ thống cảnh báo tồn kho đã sẵn sàng.");
+      if (result.status !== "sent") {
+        return res.status(400).json({ success: false, message: result.error || "Gửi tin thử thất bại.", data: result });
+      }
+      return res.json({ success: true, message: "Đã gửi tin nhắn thử tới nhóm Zalo.", data: result });
+    } catch (error) {
+      console.error("[Stock Alerts] testZalo:", error);
+      return res.status(500).json({ success: false, message: "Không thể gửi tin thử tới Zalo." });
+    }
+  },
+
 };
