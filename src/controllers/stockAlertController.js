@@ -15,7 +15,7 @@ module.exports = {
         Product.countDocuments(),
         StockAlertEvent.countDocuments({ deliveryStatus: "pending_setup" }),
       ]);
-      res.json({ success: true, data: { configs, events, productCount, pendingCount, zalo: { configured: Boolean(process.env.ZALO_OA_ACCESS_TOKEN && process.env.ZALO_GROUP_ID), channel: "group", status: process.env.ZALO_OA_ACCESS_TOKEN && process.env.ZALO_GROUP_ID ? "configured" : "not_configured", reason: process.env.ZALO_OA_ACCESS_TOKEN && process.env.ZALO_GROUP_ID ? "" : "Cần Zalo OA, nhóm chat GMF và quyền gửi tin nhóm." } } });
+      res.json({ success: true, data: { configs, events, productCount, pendingCount, zalo: { configured: Boolean(process.env.ZALO_OA_ACCESS_TOKEN && process.env.ZALO_GROUP_ID), channel: "user", status: process.env.ZALO_OA_ACCESS_TOKEN && process.env.ZALO_GROUP_ID ? "configured" : "not_configured", reason: process.env.ZALO_OA_ACCESS_TOKEN && process.env.ZALO_GROUP_ID ? "" : "Cần Zalo OA, nhóm chat GMF và quyền gửi tin nhóm." } } });
     } catch (error) {
       console.error("[Stock Alerts] getOverview:", error);
       res.status(500).json({ success: false, message: "Không thể tải cấu hình cảnh báo tồn kho." });
@@ -84,7 +84,7 @@ module.exports = {
       if (result.status !== "sent") {
         return res.status(400).json({ success: false, message: result.error || "Gửi tin thử thất bại.", data: result });
       }
-      return res.json({ success: true, message: "Đã gửi tin nhắn thử tới nhóm Zalo.", data: result });
+      return res.json({ success: true, message: "Đã gửi tin nhắn thử tới tài khoản Zalo.", data: result });
     } catch (error) {
       console.error("[Stock Alerts] testZalo:", error);
       return res.status(500).json({ success: false, message: "Không thể gửi tin thử tới Zalo." });
