@@ -42,7 +42,39 @@ async function deliverToZaloGroup(message) {
   }
 }
 
+async function ensureDefaultStockAlertConfigs() {
+  const products = await Product.find({})
+    .select("_id variants")
+    .lean();
+  const operations = [];
+
+  for (const product of products) {
+    const variants = Array.isArray(product.variants) && product.variants.length
+      ? product.variants
+      : [null];
+
+    for (const variant of variants) {
+      const variantCode = variant
+        ? String(variant.variantCode || variant.sku || variant._id || variant.name || "PRODUCT")
+        : "PRODUCT";
+      operations.push({
+        updateOne: {
+          filter: { productId: product._id, variantCode },
+          update: { $setOnInsert: { threshold: 50, enabled: true, belowThreshold: false } },
+          upsert: true,
+        },
+      });
+    }
+  }
+
+  if (operations.length) {
+    await StockAlertConfig.bulkWrite(operations, { ordered: false });
+  }
+  return operations.length;
+}
+
 async function checkLowStock() {
+  await ensureDefaultStockAlertConfigs();
   const configs = await StockAlertConfig.find({ enabled: true }).lean();
   if (!configs.length) return { checked: 0, triggered: 0 };
 
@@ -123,4 +155,4 @@ function startLowStockAlertJob() {
   return task;
 }
 
-module.exports = { startLowStockAlertJob, checkLowStock, deliverToZaloGroup };
+module.exports = { startLowStockAlertJob, checkLowStock, deliverToZaloGroup, ensureDefaultStockAlertConfigs };
