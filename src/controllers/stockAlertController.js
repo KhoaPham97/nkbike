@@ -15,7 +15,7 @@ module.exports = {
         Product.countDocuments(),
         StockAlertEvent.countDocuments({ deliveryStatus: "pending_setup" }),
       ]);
-      res.json({ success: true, data: { configs, events, productCount, pendingCount, zalo: { configured: false, channel: "group", status: "not_configured", reason: "Chưa có Zalo OA và chưa có kênh gửi tin nhóm được xác thực." } } });
+      res.json({ success: true, data: { configs, events, productCount, pendingCount, zalo: { configured: Boolean(process.env.ZALO_OA_ACCESS_TOKEN && process.env.ZALO_GROUP_ID), channel: "group", status: process.env.ZALO_OA_ACCESS_TOKEN && process.env.ZALO_GROUP_ID ? "configured" : "not_configured", reason: process.env.ZALO_OA_ACCESS_TOKEN && process.env.ZALO_GROUP_ID ? "" : "Cần Zalo OA, nhóm chat GMF và quyền gửi tin nhóm." } } });
     } catch (error) {
       console.error("[Stock Alerts] getOverview:", error);
       res.status(500).json({ success: false, message: "Không thể tải cấu hình cảnh báo tồn kho." });
