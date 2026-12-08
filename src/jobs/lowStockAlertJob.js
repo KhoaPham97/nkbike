@@ -1,4 +1,5 @@
 const cron = require("node-cron");
+const axios = require("axios");
 const { Product } = require("../models/products");
 const { StockAlertConfig, StockAlertEvent } = require("../models/stockAlert");
 
@@ -19,6 +20,27 @@ const buildMessage = ({ product, variant, availableQty, threshold }) =>
     `Ngưỡng cảnh báo: ${threshold}`,
     "Vui lòng kiểm tra và lên kế hoạch nhập hàng.",
   ].filter(Boolean).join("\n");
+
+async function deliverToZaloGroup(message) {
+  const accessToken = String(process.env.ZALO_OA_ACCESS_TOKEN || "").trim();
+  const groupId = String(process.env.ZALO_GROUP_ID || "").trim();
+  if (!accessToken || !groupId) {
+    return { status: "pending_setup", error: "Thiếu ZALO_OA_ACCESS_TOKEN hoặc ZALO_GROUP_ID." };
+  }
+  try {
+    const response = await axios.post(
+      "https://openapi.zalo.me/v3.0/oa/group/message",
+      { recipient: { group_id: groupId }, message: { text: message } },
+      { headers: { access_token: accessToken, "Content-Type": "application/json" }, timeout: 15000 },
+    );
+    if (Number(response?.data?.error) !== 0) {
+      return { status: "failed", error: response?.data?.message || `Zalo API error ${response?.data?.error}` };
+    }
+    return { status: "sent", error: "" };
+  } catch (error) {
+    return { status: "failed", error: error?.response?.data?.message || error.message || "Không gửi được tin Zalo." };
+  }
+}
 
 async function checkLowStock() {
   const configs = await StockAlertConfig.find({ enabled: true }).lean();
@@ -45,8 +67,7 @@ async function checkLowStock() {
 
     if (isBelow && !config.belowThreshold) {
       const message = buildMessage({ product, variant, availableQty, threshold: config.threshold });
-      // Zalo delivery intentionally remains pending until a supported sender and
-      // authorized destination are configured. Never fake a successful send.
+      const delivery = await deliverToZaloGroup(message);
       await StockAlertEvent.create({
         productId: product._id,
         productTitle: product.title || "",
@@ -57,8 +78,8 @@ async function checkLowStock() {
         availableQty,
         threshold: config.threshold,
         message,
-        deliveryStatus: "pending_setup",
-        deliveryError: "Chưa có Zalo OA/kênh gửi tin nhóm được xác thực.",
+        deliveryStatus: delivery.status,
+        deliveryError: delivery.error,
       });
       triggered += 1;
     }
@@ -85,4 +106,4 @@ function startLowStockAlertJob() {
   return task;
 }
 
-module.exports = { startLowStockAlertJob, checkLowStock };
+module.exports = { startLowStockAlertJob, checkLowStock, deliverToZaloGroup };
