@@ -65,23 +65,40 @@ async function checkLowStock() {
     const availableQty = Math.max(0, physicalQty - reservedQty);
     const isBelow = availableQty <= number(config.threshold);
 
-    if (isBelow && !config.belowThreshold) {
-      const message = buildMessage({ product, variant, availableQty, threshold: config.threshold });
-      const delivery = await deliverToZaloGroup(message);
-      await StockAlertEvent.create({
-        productId: product._id,
-        productTitle: product.title || "",
-        productCode: product.code || "",
-        productType: product.type || "",
-        variantCode: config.variantCode,
-        variantName: variant?.name || "",
-        availableQty,
-        threshold: config.threshold,
-        message,
-        deliveryStatus: delivery.status,
-        deliveryError: delivery.error,
-      });
-      triggered += 1;
+    if (isBelow) {
+      let event = null;
+      if (!config.belowThreshold) {
+        const message = buildMessage({ product, variant, availableQty, threshold: config.threshold });
+        event = await StockAlertEvent.create({
+          productId: product._id,
+          productTitle: product.title || "",
+          productCode: product.code || "",
+          productType: product.type || "",
+          variantCode: config.variantCode,
+          variantName: variant?.name || "",
+          availableQty,
+          threshold: config.threshold,
+          message,
+          deliveryStatus: "pending_setup",
+          deliveryError: "Đang chờ gửi",
+        });
+        triggered += 1;
+      } else {
+        // Retry any unsent alert after OA credentials are added or a temporary API error.
+        event = await StockAlertEvent.findOne({
+          productId: product._id,
+          variantCode: config.variantCode,
+          deliveryStatus: { $in: ["pending_setup", "failed"] },
+        }).sort({ createdAt: -1 });
+      }
+
+      if (event) {
+        const delivery = await deliverToZaloGroup(event.message);
+        event.deliveryStatus = delivery.status;
+        event.deliveryError = delivery.error;
+        event.availableQty = availableQty;
+        await event.save();
+      }
     }
 
     await StockAlertConfig.updateOne(
