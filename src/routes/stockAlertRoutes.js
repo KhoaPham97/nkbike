@@ -8,5 +8,6 @@ router.get("/", controller.getOverview);
 router.put("/config", controller.saveConfig);
 router.delete("/config/:id", controller.deleteConfig);
 router.get("/preview", controller.testPreview);
+router.post("/test-zalo", controller.testZalo);
 
 module.exports = router;
