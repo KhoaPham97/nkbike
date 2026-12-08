@@ -21,16 +21,17 @@ const buildMessage = ({ product, variant, availableQty, threshold }) =>
     "Vui lòng kiểm tra và lên kế hoạch nhập hàng.",
   ].filter(Boolean).join("\n");
 
-async function deliverToZaloGroup(message) {
+async function deliverToZaloUser(message) {
   const accessToken = String(process.env.ZALO_OA_ACCESS_TOKEN || "").trim();
-  const groupId = String(process.env.ZALO_GROUP_ID || "").trim();
-  if (!accessToken || !groupId) {
-    return { status: "pending_setup", error: "Thiếu ZALO_OA_ACCESS_TOKEN hoặc ZALO_GROUP_ID." };
+  const userId = String(process.env.ZALO_USER_ID || "").trim();
+  if (!accessToken || !userId) {
+    return { status: "pending_setup", error: "Thiếu ZALO_OA_ACCESS_TOKEN hoặc ZALO_USER_ID." };
   }
+  if (message.length > 2000) message = message.slice(0, 1950) + "\n... Danh sách còn lại vui lòng xem trong nk-admin.";
   try {
     const response = await axios.post(
-      "https://openapi.zalo.me/v3.0/oa/group/message",
-      { recipient: { group_id: groupId }, message: { text: message } },
+      "https://openapi.zalo.me/v3.0/oa/message/cs",
+      { recipient: { user_id: userId }, message: { text: message } },
       { headers: { access_token: accessToken, "Content-Type": "application/json" }, timeout: 15000 },
     );
     if (Number(response?.data?.error) !== 0) {
@@ -41,6 +42,7 @@ async function deliverToZaloGroup(message) {
     return { status: "failed", error: error?.response?.data?.message || error.message || "Không gửi được tin Zalo." };
   }
 }
+
 
 async function ensureDefaultStockAlertConfigs() {
   const products = await Product.find({})
@@ -73,16 +75,16 @@ async function ensureDefaultStockAlertConfigs() {
   return operations.length;
 }
 
-async function checkLowStock() {
+async function sendDailyLowStockReport() {
   await ensureDefaultStockAlertConfigs();
   const configs = await StockAlertConfig.find({ enabled: true }).lean();
-  if (!configs.length) return { checked: 0, triggered: 0 };
+  if (!configs.length) return { checked: 0, low: 0, status: "no_configs" };
 
   const products = await Product.find({ _id: { $in: configs.map((c) => c.productId) } })
     .select("title code type qty reservedQty variants")
     .lean();
   const productMap = new Map(products.map((p) => [String(p._id), p]));
-  let triggered = 0;
+  const lowItems = [];
 
   for (const config of configs) {
     const product = productMap.get(String(config.productId));
@@ -95,64 +97,57 @@ async function checkLowStock() {
     const physicalQty = variant ? number(variant.qty) : number(product.qty);
     const reservedQty = variant ? number(variant.reservedQty) : number(product.reservedQty);
     const availableQty = Math.max(0, physicalQty - reservedQty);
-    const isBelow = availableQty <= number(config.threshold);
+    const threshold = number(config.threshold);
+    const isBelow = availableQty <= threshold;
 
-    if (isBelow) {
-      let event = null;
-      if (!config.belowThreshold) {
-        const message = buildMessage({ product, variant, availableQty, threshold: config.threshold });
-        event = await StockAlertEvent.create({
-          productId: product._id,
-          productTitle: product.title || "",
-          productCode: product.code || "",
-          productType: product.type || "",
-          variantCode: config.variantCode,
-          variantName: variant?.name || "",
-          availableQty,
-          threshold: config.threshold,
-          message,
-          deliveryStatus: "pending_setup",
-          deliveryError: "Đang chờ gửi",
-        });
-        triggered += 1;
-      } else {
-        // Retry any unsent alert after OA credentials are added or a temporary API error.
-        event = await StockAlertEvent.findOne({
-          productId: product._id,
-          variantCode: config.variantCode,
-          deliveryStatus: { $in: ["pending_setup", "failed"] },
-        }).sort({ createdAt: -1 });
-      }
-
-      if (event) {
-        const delivery = await deliverToZaloGroup(event.message);
-        event.deliveryStatus = delivery.status;
-        event.deliveryError = delivery.error;
-        event.availableQty = availableQty;
-        await event.save();
-      }
-    }
+    if (isBelow) lowItems.push({ product, variant, availableQty, threshold });
 
     await StockAlertConfig.updateOne(
       { _id: config._id },
-      { $set: { belowThreshold: isBelow, lastCheckedQty: availableQty, ...(isBelow && !config.belowThreshold ? { lastTriggeredAt: new Date() } : {}) } },
+      { $set: { belowThreshold: isBelow, lastCheckedQty: availableQty, ...(isBelow ? { lastTriggeredAt: new Date() } : {}) } },
     );
   }
 
-  return { checked: configs.length, triggered };
+  lowItems.sort((a, b) => a.availableQty - b.availableQty || String(a.product.title).localeCompare(String(b.product.title), "vi"));
+  const dateLabel = new Date().toLocaleDateString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" });
+  const lines = [
+    "📋 NHẬT KHANG BIKE – BÁO CÁO TỒN KHO BUỔI SÁNG",
+    `Ngày: ${dateLabel}`,
+    `Số sản phẩm/biến thể cần chú ý: ${lowItems.length}`,
+    "",
+  ];
+  if (!lowItems.length) {
+    lines.push("✅ Tồn kho ổn định. Không có sản phẩm nào chạm ngưỡng cảnh báo.");
+  } else {
+    lowItems.forEach((item, index) => {
+      const { product, variant, availableQty, threshold } = item;
+      const typeName = ({ 1: "Xe đạp", 2: "Xe điện", 3: "Xe ba gác" })[String(product.type)] || "Khác";
+      lines.push(
+        `${index + 1}. ${product.title || "Chưa đặt tên"}`,
+        `   ${typeName} | Mã: ${product.code || "—"}${variant ? ` | ${variant.name || variant.variantCode || "Biến thể"}` : ""}`,
+        `   Còn: ${availableQty} (ngưỡng: ${threshold})`,
+      );
+    });
+  }
+
+  const delivery = await deliverToZaloUser(lines.join("\n"));
+  console.log("[Daily Low Stock Report]", { checked: configs.length, low: lowItems.length, delivery });
+  return { checked: configs.length, low: lowItems.length, ...delivery };
+}
+
+async function checkLowStock() {
+  return sendDailyLowStockReport();
 }
 
 function startLowStockAlertJob() {
-  const task = cron.schedule("*/5 * * * *", async () => {
+  const task = cron.schedule("0 8 * * *", async () => {
     try {
-      const result = await checkLowStock();
-      if (result.triggered) console.log("[Low Stock Alert] Có cảnh báo mới:", result);
+      await sendDailyLowStockReport();
     } catch (error) {
-      console.error("[Low Stock Alert] Lỗi kiểm tra:", error);
+      console.error("[Daily Low Stock Report] Lỗi gửi báo cáo:", error);
     }
   }, { timezone: "Asia/Ho_Chi_Minh" });
-  checkLowStock().catch((error) => console.error("[Low Stock Alert] Initial check:", error));
   return task;
 }
 
-module.exports = { startLowStockAlertJob, checkLowStock, deliverToZaloGroup, ensureDefaultStockAlertConfigs };
+module.exports = { startLowStockAlertJob, checkLowStock, deliverToZaloUser, ensureDefaultStockAlertConfigs, sendDailyLowStockReport };
