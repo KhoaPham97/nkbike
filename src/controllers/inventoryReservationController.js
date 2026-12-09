@@ -3,6 +3,7 @@ const mongoose = require("mongoose");
 const Order = require("../models/orders");
 const ShopeeOrder = require("../models/ShopeeOrder"); // Sửa đúng tên file model nếu khác
 const { Product } = require("../models/products");
+const { reconcileInventoryReservations } = require("../services/inventoryReservationReconciliationService");
 
 const ACTIVE_WEBSITE_STATUSES = ["pending", "confirmed", "shipping"];
 
@@ -693,8 +694,34 @@ const getReservationOrderDetail = async (req, res) => {
     });
   }
 };
+
+/**
+ * POST /api/inventory/reservations/reconcile
+ * Body: { apply: true } to write repaired counters; otherwise preview only.
+ */
+const reconcileReservations = async (req, res) => {
+  try {
+    const apply = req.body?.apply === true;
+    const result = await reconcileInventoryReservations({ apply });
+    return res.status(200).json({
+      ...result,
+      message: apply
+        ? "Đã đối soát và cập nhật bộ đếm hàng giữ."
+        : "Đây là bản xem trước. Gửi apply=true để cập nhật dữ liệu.",
+    });
+  } catch (error) {
+    console.error("[reconcileReservations]", error);
+    return res.status(500).json({
+      success: false,
+      message: "Không thể đối soát dữ liệu hàng giữ.",
+      error: error.message,
+    });
+  }
+};
+
 module.exports = {
   getReservations,
   getReservationDetail,
   getReservationOrderDetail,
+  reconcileReservations,
 };
