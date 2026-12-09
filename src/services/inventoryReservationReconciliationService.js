@@ -146,7 +146,6 @@ async function reconcileInventoryReservations({ apply = false } = {}) {
 
   for (const sourceProduct of products) {
     const productId = String(sourceProduct._id);
-    const nextProductReserved = websiteProductTotals.get(productId) || 0;
     const nextVariants = (sourceProduct.variants || []).map((variant) => {
       const key = variantKey(productId, variant.variantCode, variant.name);
       const nextReserved =
@@ -162,6 +161,12 @@ async function reconcileInventoryReservations({ apply = false } = {}) {
         reservedQty: nextReserved,
       };
     });
+
+    // Product-level counter is an aggregate of all variant reservations.
+    // For legacy products without variants, retain the product-level source.
+    const nextProductReserved = nextVariants.length
+      ? nextVariants.reduce((sum, variant) => sum + numberOf(variant.reservedQty), 0)
+      : websiteProductTotals.get(productId) || 0;
 
     const productChanged =
       numberOf(sourceProduct.reservedQty) !== nextProductReserved;
