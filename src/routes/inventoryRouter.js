@@ -8,6 +8,7 @@ const {
   getReservations,
   getReservationDetail,
   getReservationOrderDetail,
+  reconcileReservations,
 } = require("../controllers/inventoryReservationController");
 
 const inventoryController = require("../controllers/inventoryController");
@@ -79,6 +80,9 @@ router.get("/receipts/:id", inventoryController.getInventoryReceiptDetailAsync);
 router.post("/sync-zero-costs", inventoryController.syncZeroCost);
 // Theo dõi sản phẩm đang được đơn hàng giữ
 router.get("/reservations", auth, getReservations);
+
+// Đối soát bộ đếm hàng giữ từ các đơn website và Shopee.
+router.post("/reservations/reconcile", auth, adminAuth, reconcileReservations);
 
 // Chi tiết giữ hàng của một sản phẩm
 router.get("/reservations/:productId", auth, getReservationDetail);
