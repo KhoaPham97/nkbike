@@ -273,11 +273,10 @@ module.exports = {
             Math.max(0, Number(item.quantity) || 0) *
             Math.max(0, Number(item.quantityMultiplier) || 1);
           const deductedQty = Math.max(0, Number(item.deductedQty) || 0);
-          const alreadyReservedQty = Math.max(0, Number(item.reservedQty) || 0);
-          const remainingQty = Math.max(
-            0,
-            orderedQty - deductedQty - alreadyReservedQty,
-          );
+          // Đơn Shopee đang xử lý vẫn chiếm hàng khả dụng cho tới khi
+          // bị hủy hoặc xuất kho; không lấy item.reservedQty để trừ lần hai.
+          // reservedQty của Shopee hiện chưa được cộng vào reservedQty của lô.
+          const remainingQty = Math.max(0, orderedQty - deductedQty);
           if (!remainingQty) continue;
 
           const productId = String(item.productId);
