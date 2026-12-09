@@ -100,9 +100,7 @@ async function reconcileInventoryReservations({ apply = false } = {}) {
   for (const order of shopeeOrders) {
     for (const item of order.items || []) {
       const qty = numberOf(item.reservedQty);
-      if (!qty || item.mappingStatus !== "mapped" || item.allowStockDeduction !== true) {
-        continue;
-      }
+      if (!qty) continue;
 
       const productId = String(item.productId || "");
       const variantCode = clean(item.variantCode);
