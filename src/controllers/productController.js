@@ -1,5 +1,6 @@
 const { Product } = require("../models/products");
 const { Category } = require("../models/category");
+const ShopeeOrder = require("../models/ShopeeOrder");
 
 // =====================================================
 // HELPER
@@ -203,10 +204,110 @@ module.exports = {
       const hasMore = page < totalPages;
 
       // =====================================================
+      // TÍNH TỒN KHẢ DỤNG CHO WEBSITE
+      // Tồn vật lý trừ giữ đơn website (reservedQty) và phần đơn
+      // Shopee đã mapping nhưng chưa xuất kho.
+      // =====================================================
+      const productIds = products.map((product) => product._id);
+      const shopeeOrders = productIds.length
+        ? await ShopeeOrder.find({
+            "items.productId": { $in: productIds },
+            orderStatus: { $nin: ["CANCELLED", "COMPLETED"] },
+          })
+            .select("items")
+            .lean()
+        : [];
+
+      const shopeeHeldByVariant = new Map();
+      const shopeeHeldByProduct = new Map();
+
+      for (const order of shopeeOrders) {
+        for (const item of order.items || []) {
+          if (
+            item.mappingStatus !== "mapped" ||
+            item.allowStockDeduction !== true ||
+            !item.productId
+          ) continue;
+
+          const orderedQty =
+            Math.max(0, Number(item.quantity) || 0) *
+            Math.max(0, Number(item.quantityMultiplier) || 1);
+          const deductedQty = Math.max(0, Number(item.deductedQty) || 0);
+          const alreadyReservedQty = Math.max(0, Number(item.reservedQty) || 0);
+          const remainingQty = Math.max(
+            0,
+            orderedQty - deductedQty - alreadyReservedQty,
+          );
+          if (!remainingQty) continue;
+
+          const productId = String(item.productId);
+          const variantCode = String(item.variantCode || "").trim();
+
+          if (variantCode) {
+            const key = productId + ":" + variantCode;
+            shopeeHeldByVariant.set(
+              key,
+              (shopeeHeldByVariant.get(key) || 0) + remainingQty,
+            );
+          } else {
+            shopeeHeldByProduct.set(
+              productId,
+              (shopeeHeldByProduct.get(productId) || 0) + remainingQty,
+            );
+          }
+        }
+      }
+
+      const productsWithAvailability = products.map((product) => {
+        const productId = String(product._id);
+        const variants = Array.isArray(product.variants) ? product.variants : [];
+
+        if (variants.length > 0) {
+          const availableVariants = variants.map((variant) => {
+            const physicalQty = Math.max(0, Number(variant.qty) || 0);
+            const websiteReservedQty = Math.max(0, Number(variant.reservedQty) || 0);
+            const shopeeReservedQty =
+              shopeeHeldByVariant.get(
+                productId + ":" + String(variant.variantCode || "").trim(),
+              ) || 0;
+
+            return {
+              ...variant,
+              availableQty: Math.max(
+                0,
+                physicalQty - websiteReservedQty - shopeeReservedQty,
+              ),
+            };
+          });
+
+          return {
+            ...product,
+            variants: availableVariants,
+            availableQty: availableVariants.reduce(
+              (sum, variant) => sum + variant.availableQty,
+              0,
+            ),
+          };
+        }
+
+        const physicalQty = Math.max(0, Number(product.qty) || 0);
+        const websiteReservedQty = Math.max(0, Number(product.reservedQty) || 0);
+        const shopeeReservedQty = shopeeHeldByProduct.get(productId) || 0;
+
+        return {
+          ...product,
+          availableQty: Math.max(
+            0,
+            physicalQty - websiteReservedQty - shopeeReservedQty,
+          ),
+        };
+      });
+
+      // =====================================================
       // RESPONSE
       // =====================================================
       return res.status(200).json({
-        products,
+        products: productsWithAvailability,
 
         pagination: {
           page,
