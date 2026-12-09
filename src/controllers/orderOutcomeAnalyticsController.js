@@ -404,6 +404,7 @@ exports.getProductOrderDetails = async (req, res) => {
 
     const filterStatus = clean(req.query.status).toUpperCase();
     const filtered = rows.filter((row) => {
+      if (filterStatus === "COMPLETED") return isDeliveredSuccessfully(row.orderStatus);
       if (filterStatus === "CANCELLED") return row.cancelledQty > 0;
       if (filterStatus === "RETURNED") return row.returnedRequestedQty > 0;
       if (filterStatus === "RETURN_RECEIVED") return row.returnedReceivedQty > 0;
