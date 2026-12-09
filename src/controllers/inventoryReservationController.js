@@ -275,14 +275,9 @@ const getReservations = async (req, res) => {
 
           if (qty <= 0 || !item.productId) continue;
 
-          // Chỉ nhận mapping đã xác nhận.
-          if (
-            item.mappingStatus !== "mapped" ||
-            item.allowStockDeduction !== true
-          ) {
-            continue;
-          }
-
+          // reservedQty là dữ liệu giữ thực tế đã phát sinh.
+          // Không lọc theo mapping hiện tại: mapping có thể bị tắt/sửa sau
+          // khi giữ, nhưng lượng đã giữ vẫn phải được hiển thị và giải phóng.
           const product = productMap.get(String(item.productId));
           if (!product) continue;
 
@@ -562,13 +557,12 @@ async function getReservationsInternal(productId) {
 
   for (const order of shopeeOrders) {
     for (const item of order.items || []) {
-      if (
-        String(item.productId) !== String(product._id) ||
-        item.mappingStatus !== "mapped" ||
-        item.allowStockDeduction !== true
-      ) {
+      if (String(item.productId) !== String(product._id)) {
         continue;
       }
+
+      // Hiển thị mọi reservedQty đã ghi nhận, kể cả mapping hiện tại
+      // không còn cho phép giữ kho; tránh làm mất dấu số giữ cũ.
 
       const qty = n(item.reservedQty);
       if (qty <= 0) continue;
