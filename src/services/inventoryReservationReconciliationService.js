@@ -82,7 +82,11 @@ async function reconcileInventoryReservations({ apply = false } = {}) {
       const allocations = Array.isArray(item.reservedBatchAllocations)
         ? item.reservedBatchAllocations
         : [];
-      if (!allocations.length) {
+      const allocatedQty = allocations.reduce(
+        (sum, allocation) => sum + numberOf(allocation.qty),
+        0,
+      );
+      if (Math.abs(allocatedQty - qty) > 0.000001) {
         websiteReservationsWithoutBatchAllocation += 1;
       }
       for (const allocation of allocations) {
