@@ -207,8 +207,8 @@ module.exports = {
 
       // =====================================================
       // TÍNH TỒN KHẢ DỤNG CHO WEBSITE
-      // Tồn vật lý trừ giữ đơn website (reservedQty) và phần đơn
-      // Shopee đã mapping nhưng chưa xuất kho.
+      // Tồn vật lý trừ lượng đang giữ được tính trực tiếp từ đơn Website
+      // và item.reservedQty của Shopee; không tin bộ đếm Product cũ.
       // =====================================================
       const productIds = products.map((product) => product._id);
       const [shopeeOrders, websiteOrders, inventoryBatches] = productIds.length
