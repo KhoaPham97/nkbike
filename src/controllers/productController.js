@@ -214,7 +214,7 @@ module.exports = {
         ? await Promise.all([
             ShopeeOrder.find({
               "items.productId": { $in: productIds },
-              orderStatus: { $nin: ["CANCELLED", "COMPLETED"] },
+              "items.reservedQty": { $gt: 0 },
             })
               .select("items")
               .lean(),
@@ -269,14 +269,9 @@ module.exports = {
             !item.productId
           ) continue;
 
-          const orderedQty =
-            Math.max(0, Number(item.quantity) || 0) *
-            Math.max(0, Number(item.quantityMultiplier) || 1);
-          const deductedQty = Math.max(0, Number(item.deductedQty) || 0);
-          // Đơn Shopee đang xử lý vẫn chiếm hàng khả dụng cho tới khi
-          // bị hủy hoặc xuất kho; không lấy item.reservedQty để trừ lần hai.
-          // reservedQty của Shopee hiện chưa được cộng vào reservedQty của lô.
-          const remainingQty = Math.max(0, orderedQty - deductedQty);
+          // ShopeeAutoSyncService cập nhật item.reservedQty khi giữ,
+          // xuất kho hoặc giải phóng. Đây là số còn giữ thực tế của đơn.
+          const remainingQty = Math.max(0, Number(item.reservedQty) || 0);
           if (!remainingQty) continue;
 
           const productId = String(item.productId);
