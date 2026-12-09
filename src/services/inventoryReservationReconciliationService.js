@@ -122,6 +122,8 @@ async function reconcileInventoryReservations({ apply = false } = {}) {
     }
   }
 
+  const shouldApply = apply && unmatched.length === 0;
+
   const changedProducts = [];
   let variantsChanged = 0;
   let productCountersChanged = 0;
@@ -168,7 +170,7 @@ async function reconcileInventoryReservations({ apply = false } = {}) {
           .filter((variant) => variant.oldReservedQty !== variant.newReservedQty),
       });
 
-      if (apply) {
+      if (shouldApply) {
         await Product.updateOne(
           { _id: sourceProduct._id },
           {
@@ -201,7 +203,7 @@ async function reconcileInventoryReservations({ apply = false } = {}) {
         },
       });
     }
-    if (apply && operations.length) {
+    if (shouldApply && operations.length) {
       await InventoryBatch.bulkWrite(operations, { ordered: false });
     }
   } else {
@@ -210,7 +212,8 @@ async function reconcileInventoryReservations({ apply = false } = {}) {
 
   return {
     success: true,
-    applied: apply,
+    applied: shouldApply,
+    blocked: apply && unmatched.length > 0,
     summary: {
       productsScanned: products.length,
       productsChanged: changedProducts.length,
