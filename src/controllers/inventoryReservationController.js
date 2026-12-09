@@ -705,9 +705,11 @@ const reconcileReservations = async (req, res) => {
     const result = await reconcileInventoryReservations({ apply });
     return res.status(200).json({
       ...result,
-      message: apply
+      message: result.applied
         ? "Đã đối soát và cập nhật bộ đếm hàng giữ."
-        : "Đây là bản xem trước. Gửi apply=true để cập nhật dữ liệu.",
+        : result.blocked
+          ? "Tạm dừng cập nhật vì còn dòng giữ hàng chưa xác định được sản phẩm hoặc biến thể."
+          : "Đây là bản xem trước. Gửi apply=true để cập nhật dữ liệu.",
     });
   } catch (error) {
     console.error("[reconcileReservations]", error);
