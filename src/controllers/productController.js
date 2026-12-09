@@ -306,17 +306,22 @@ module.exports = {
           const availableVariants = variants.map((variant) => {
             const variantCode = String(variant.variantCode || "").trim();
             const variantName = String(variant.name || "").trim();
-            const batchStock = (variantCode
+            const codedBatch = variantCode
               ? batchByVariantCode.get(productId + ":" + variantCode)
-              : null) || (variantName
-              ? legacyBatchByVariantName.get(productId + ":" + variantName.toLowerCase())
-              : null);
-            const physicalQty = batchStock
-              ? batchStock.physicalQty
+              : null;
+            const legacyBatch = variantName
+              ? legacyBatchByVariantName.get(
+                  productId + ":" + variantName.toLowerCase(),
+                )
+              : null;
+            const hasBatchStock = Boolean(codedBatch || legacyBatch);
+            // Gộp cả lô có mã và lô cũ chưa có mã để không bỏ sót tồn.
+            const physicalQty = hasBatchStock
+              ? (codedBatch?.physicalQty || 0) + (legacyBatch?.physicalQty || 0)
               : Math.max(0, Number(variant.qty) || 0);
             // Không trừ variant.reservedQty lần nữa khi đã lấy reservedQty từ lô.
-            const websiteReservedQty = batchStock
-              ? batchStock.reservedQty
+            const websiteReservedQty = hasBatchStock
+              ? (codedBatch?.reservedQty || 0) + (legacyBatch?.reservedQty || 0)
               : Math.max(0, Number(variant.reservedQty) || 0);
             const shopeeReservedQty =
               shopeeHeldByVariant.get(productId + ":" + variantCode) || 0;
