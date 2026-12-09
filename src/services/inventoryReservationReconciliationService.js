@@ -1,0 +1,237 @@
+const Order = require("../models/orders");
+const ShopeeOrder = require("../models/ShopeeOrder");
+const { Product } = require("../models/products");
+const InventoryBatch = require("../models/InventoryBatch");
+
+const ACTIVE_WEBSITE_STATUSES = ["pending", "confirmed", "shipping"];
+
+const numberOf = (value) => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+};
+
+const clean = (value) => String(value || "").trim();
+
+const variantKey = (productId, code, name = "") => {
+  const normalizedCode = clean(code).toUpperCase();
+  if (normalizedCode) return `${productId}:CODE:${normalizedCode}`;
+
+  const normalizedName = clean(name).toLowerCase();
+  return normalizedName
+    ? `${productId}:NAME:${normalizedName}`
+    : `${productId}:DEFAULT`;
+};
+
+/**
+ * Rebuild reservation counters from source orders.
+ *
+ * Website source of truth:
+ *   orders.stockReserved === true AND active status.
+ * Shopee source of truth:
+ *   ShopeeOrder.items[].reservedQty (the service updates this on reserve,
+ *   deduction and release).
+ *
+ * Physical stock and sales quantities are never changed here.
+ */
+async function reconcileInventoryReservations({ apply = false } = {}) {
+  const [products, websiteOrders, shopeeOrders] = await Promise.all([
+    Product.find({})
+      .select("_id title qty reservedQty variants")
+      .lean(),
+    Order.find({
+      status: { $in: ACTIVE_WEBSITE_STATUSES },
+      stockReserved: true,
+    })
+      .select("_id code status stockReserved items")
+      .lean(),
+    ShopeeOrder.find({
+      "items.reservedQty": { $gt: 0 },
+    })
+      .select("_id orderSn orderStatus items")
+      .lean(),
+  ]);
+
+  const productMap = new Map(products.map((product) => [String(product._id), product]));
+  const websiteProductTotals = new Map();
+  const websiteVariantTotals = new Map();
+  const shopeeVariantTotals = new Map();
+  const batchReservationTotals = new Map();
+  const unmatched = [];
+  let websiteReservationLines = 0;
+  let shopeeReservationLines = 0;
+  let websiteReservationsWithoutBatchAllocation = 0;
+
+  for (const order of websiteOrders) {
+    for (const item of order.items || []) {
+      const productId = String(item.productId || "");
+      const qty = numberOf(item.qty);
+      if (!productId || !qty) continue;
+
+      websiteReservationLines += 1;
+      websiteProductTotals.set(
+        productId,
+        (websiteProductTotals.get(productId) || 0) + qty,
+      );
+
+      const product = productMap.get(productId);
+      const key = variantKey(productId, item.variantCode, item.variantName);
+      if (product?.variants?.length) {
+        websiteVariantTotals.set(key, (websiteVariantTotals.get(key) || 0) + qty);
+      }
+
+      const allocations = Array.isArray(item.reservedBatchAllocations)
+        ? item.reservedBatchAllocations
+        : [];
+      if (!allocations.length) {
+        websiteReservationsWithoutBatchAllocation += 1;
+      }
+      for (const allocation of allocations) {
+        const batchId = String(allocation.batchId || "");
+        const allocationQty = numberOf(allocation.qty);
+        if (!batchId || !allocationQty) continue;
+        batchReservationTotals.set(
+          batchId,
+          (batchReservationTotals.get(batchId) || 0) + allocationQty,
+        );
+      }
+    }
+  }
+
+  for (const order of shopeeOrders) {
+    for (const item of order.items || []) {
+      const qty = numberOf(item.reservedQty);
+      if (!qty || item.mappingStatus !== "mapped" || item.allowStockDeduction !== true) {
+        continue;
+      }
+
+      const productId = String(item.productId || "");
+      const variantCode = clean(item.variantCode);
+      if (!productId || !variantCode) {
+        unmatched.push({
+          source: "shopee",
+          orderCode: order.orderSn,
+          productId,
+          variantCode,
+          qty,
+          reason: "Thiếu productId hoặc variantCode cho hàng đang giữ",
+        });
+        continue;
+      }
+
+      const key = variantKey(productId, variantCode, item.variantName);
+      shopeeVariantTotals.set(key, (shopeeVariantTotals.get(key) || 0) + qty);
+      shopeeReservationLines += 1;
+    }
+  }
+
+  const changedProducts = [];
+  let variantsChanged = 0;
+  let productCountersChanged = 0;
+
+  for (const sourceProduct of products) {
+    const productId = String(sourceProduct._id);
+    const nextProductReserved = websiteProductTotals.get(productId) || 0;
+    const nextVariants = (sourceProduct.variants || []).map((variant) => {
+      const key = variantKey(productId, variant.variantCode, variant.name);
+      const nextReserved =
+        (websiteVariantTotals.get(key) || 0) +
+        (shopeeVariantTotals.get(key) || 0);
+
+      if (numberOf(variant.reservedQty) !== nextReserved) {
+        variantsChanged += 1;
+      }
+
+      return {
+        ...variant,
+        reservedQty: nextReserved,
+      };
+    });
+
+    const productChanged =
+      numberOf(sourceProduct.reservedQty) !== nextProductReserved;
+    const variantsChangedForProduct = nextVariants.some((variant, index) =>
+      numberOf(sourceProduct.variants?.[index]?.reservedQty) !== numberOf(variant.reservedQty),
+    );
+
+    if (productChanged) productCountersChanged += 1;
+    if (productChanged || variantsChangedForProduct) {
+      changedProducts.push({
+        productId,
+        title: sourceProduct.title || "",
+        oldProductReservedQty: numberOf(sourceProduct.reservedQty),
+        newProductReservedQty: nextProductReserved,
+        variants: nextVariants
+          .map((variant, index) => ({
+            variantCode: clean(variant.variantCode),
+            variantName: clean(variant.name),
+            oldReservedQty: numberOf(sourceProduct.variants?.[index]?.reservedQty),
+            newReservedQty: numberOf(variant.reservedQty),
+          }))
+          .filter((variant) => variant.oldReservedQty !== variant.newReservedQty),
+      });
+
+      if (apply) {
+        await Product.updateOne(
+          { _id: sourceProduct._id },
+          {
+            $set: {
+              reservedQty: nextProductReserved,
+              variants: nextVariants,
+              updated_at: new Date(),
+            },
+          },
+        );
+      }
+    }
+  }
+
+  let batchesChanged = 0;
+  let batchesSkipped = false;
+  if (websiteReservationsWithoutBatchAllocation === 0) {
+    const batches = await InventoryBatch.find({ isActive: true })
+      .select("_id reservedQty")
+      .lean();
+    const operations = [];
+    for (const batch of batches) {
+      const nextReserved = batchReservationTotals.get(String(batch._id)) || 0;
+      if (numberOf(batch.reservedQty) === nextReserved) continue;
+      batchesChanged += 1;
+      operations.push({
+        updateOne: {
+          filter: { _id: batch._id },
+          update: { $set: { reservedQty: nextReserved } },
+        },
+      });
+    }
+    if (apply && operations.length) {
+      await InventoryBatch.bulkWrite(operations, { ordered: false });
+    }
+  } else {
+    batchesSkipped = true;
+  }
+
+  return {
+    success: true,
+    applied: apply,
+    summary: {
+      productsScanned: products.length,
+      productsChanged: changedProducts.length,
+      productCountersChanged,
+      variantsChanged,
+      activeWebsiteOrders: websiteOrders.length,
+      activeShopeeOrders: shopeeOrders.length,
+      websiteReservationLines,
+      shopeeReservationLines,
+      batchesChanged,
+      batchesSkipped,
+      websiteReservationsWithoutBatchAllocation,
+      unmatchedReservations: unmatched.length,
+    },
+    changes: changedProducts,
+    unmatched,
+  };
+}
+
+module.exports = {
+  reconcileInventoryReservations,
+};
