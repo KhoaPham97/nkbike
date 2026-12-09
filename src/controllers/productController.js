@@ -1,6 +1,7 @@
 const { Product } = require("../models/products");
 const { Category } = require("../models/category");
 const ShopeeOrder = require("../models/ShopeeOrder");
+const InventoryBatch = require("../models/InventoryBatch");
 
 // =====================================================
 // HELPER
@@ -209,14 +210,53 @@ module.exports = {
       // Shopee đã mapping nhưng chưa xuất kho.
       // =====================================================
       const productIds = products.map((product) => product._id);
-      const shopeeOrders = productIds.length
-        ? await ShopeeOrder.find({
-            "items.productId": { $in: productIds },
-            orderStatus: { $nin: ["CANCELLED", "COMPLETED"] },
-          })
-            .select("items")
-            .lean()
-        : [];
+      const [shopeeOrders, inventoryBatches] = productIds.length
+        ? await Promise.all([
+            ShopeeOrder.find({
+              "items.productId": { $in: productIds },
+              orderStatus: { $nin: ["CANCELLED", "COMPLETED"] },
+            })
+              .select("items")
+              .lean(),
+            InventoryBatch.find({
+              productId: { $in: productIds },
+              isActive: true,
+            })
+              .select("productId variantCode variantName remainingQty reservedQty")
+              .lean(),
+          ])
+        : [[], []];
+
+      const batchByVariantCode = new Map();
+      const legacyBatchByVariantName = new Map();
+      const batchByProduct = new Map();
+
+      for (const batch of inventoryBatches) {
+        const productId = String(batch.productId);
+        const remainingQty = Math.max(0, Number(batch.remainingQty) || 0);
+        const reservedQty = Math.max(0, Number(batch.reservedQty) || 0);
+        const variantCode = String(batch.variantCode || "").trim();
+        const variantName = String(batch.variantName || "").trim();
+        const key = productId + ":" + (variantCode || variantName.toLowerCase());
+
+        const targetMap = variantCode
+          ? batchByVariantCode
+          : variantName
+            ? legacyBatchByVariantName
+            : batchByProduct;
+        const targetKey = variantCode || variantName
+          ? key
+          : productId;
+        const totals = targetMap.get(targetKey) || {
+          physicalQty: 0,
+          reservedQty: 0,
+          batchCount: 0,
+        };
+        totals.physicalQty += remainingQty;
+        totals.reservedQty += reservedQty;
+        totals.batchCount += 1;
+        targetMap.set(targetKey, totals);
+      }
 
       const shopeeHeldByVariant = new Map();
       const shopeeHeldByProduct = new Map();
@@ -264,12 +304,22 @@ module.exports = {
 
         if (variants.length > 0) {
           const availableVariants = variants.map((variant) => {
-            const physicalQty = Math.max(0, Number(variant.qty) || 0);
-            const websiteReservedQty = Math.max(0, Number(variant.reservedQty) || 0);
+            const variantCode = String(variant.variantCode || "").trim();
+            const variantName = String(variant.name || "").trim();
+            const batchStock = (variantCode
+              ? batchByVariantCode.get(productId + ":" + variantCode)
+              : null) || (variantName
+              ? legacyBatchByVariantName.get(productId + ":" + variantName.toLowerCase())
+              : null);
+            const physicalQty = batchStock
+              ? batchStock.physicalQty
+              : Math.max(0, Number(variant.qty) || 0);
+            // Không trừ variant.reservedQty lần nữa khi đã lấy reservedQty từ lô.
+            const websiteReservedQty = batchStock
+              ? batchStock.reservedQty
+              : Math.max(0, Number(variant.reservedQty) || 0);
             const shopeeReservedQty =
-              shopeeHeldByVariant.get(
-                productId + ":" + String(variant.variantCode || "").trim(),
-              ) || 0;
+              shopeeHeldByVariant.get(productId + ":" + variantCode) || 0;
 
             return {
               ...variant,
@@ -290,8 +340,13 @@ module.exports = {
           };
         }
 
-        const physicalQty = Math.max(0, Number(product.qty) || 0);
-        const websiteReservedQty = Math.max(0, Number(product.reservedQty) || 0);
+        const productBatch = batchByProduct.get(productId);
+        const physicalQty = productBatch
+          ? productBatch.physicalQty
+          : Math.max(0, Number(product.qty) || 0);
+        const websiteReservedQty = productBatch
+          ? productBatch.reservedQty
+          : Math.max(0, Number(product.reservedQty) || 0);
         const shopeeReservedQty = shopeeHeldByProduct.get(productId) || 0;
 
         return {
