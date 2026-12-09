@@ -317,8 +317,11 @@ module.exports = {
             const websiteReservedQty = hasBatchStock
               ? (codedBatch?.reservedQty || 0) + (legacyBatch?.reservedQty || 0)
               : Math.max(0, Number(variant.reservedQty) || 0);
-            const shopeeReservedQty =
-              shopeeHeldByVariant.get(productId + ":" + variantCode) || 0;
+            // Không có lô: variant.reservedQty đã bao gồm cả Website + Shopee.
+            // Có lô: reservedQty của lô là Website, Shopee được trừ riêng.
+            const shopeeReservedQty = hasBatchStock
+              ? shopeeHeldByVariant.get(productId + ":" + variantCode) || 0
+              : 0;
 
             return {
               ...variant,
