@@ -8,6 +8,9 @@ const rate = (n, d) => d ? Number((n / d * 100).toFixed(2)) : 0;
 const isCancelled = (status = "") =>
   /CANCEL|HỦY|HUY/i.test(clean(status).toUpperCase());
 
+const isDeliveredSuccessfully = (status = "") =>
+  ["COMPLETED", "DELIVERED", "SUCCESS", "SUCCESSFUL"].includes(clean(status).toUpperCase());
+
 const isActiveCustomerReturn = (record = {}) => {
   const terminalStatuses = ["CANCELLED", "CANCEL", "REJECTED", "REQUEST_CANCELLED", "CANCELLED_BY_BUYER"];
   const statuses = [record.status, record.shopeeReturnStatus, record.shopeeStatus]
@@ -86,6 +89,8 @@ exports.getOrderOutcomeByProvince = async (req, res) => {
     const byBuyer = new Map();
     let cancelledOrders = 0;
     let returnedOrders = 0;
+    let successfulOrders = 0;
+    let deliveredSuccessfullyQty = 0;
     let cancelledQty = 0;
     let orderedQty = 0;
     let returnedRequestedQty = 0;
@@ -94,16 +99,19 @@ exports.getOrderOutcomeByProvince = async (req, res) => {
     for (const order of orders) {
       const orderSn = clean(order.orderSn);
       const cancelled = isCancelled(order.orderStatus);
+      const deliveredSuccessfully = !cancelled && isDeliveredSuccessfully(order.orderStatus);
       const orderReturns = returnsByOrder.get(orderSn) || [];
       const returned = orderReturns.length > 0;
       if (cancelled) cancelledOrders += 1;
       if (returned) returnedOrders += 1;
+      if (deliveredSuccessfully) successfulOrders += 1;
 
       const province = getProvince(order);
-      const provinceRow = byProvince.get(province) || { province, totalOrders: 0, cancelledOrders: 0, returnedOrders: 0, cancelledQty: 0, returnedRequestedQty: 0, returnedReceivedQty: 0 };
+      const provinceRow = byProvince.get(province) || { province, totalOrders: 0, cancelledOrders: 0, returnedOrders: 0, successfulOrders: 0, cancelledQty: 0, returnedRequestedQty: 0, returnedReceivedQty: 0, deliveredSuccessfullyQty: 0 };
       provinceRow.totalOrders += 1;
       if (cancelled) provinceRow.cancelledOrders += 1;
       if (returned) provinceRow.returnedOrders += 1;
+      if (deliveredSuccessfully) provinceRow.successfulOrders += 1;
 
       const buyerKey = clean(order.buyerUserId || order.buyerUsername || order.rawData?.buyer_user_id || order.rawData?.buyer_username || "unknown");
       const buyerRow = byBuyer.get(buyerKey) || {
@@ -131,12 +139,18 @@ exports.getOrderOutcomeByProvince = async (req, res) => {
           modelName: clean(item.modelName),
           orderedQty: 0,
           cancelledQty: 0,
+          successfulQty: 0,
           returnedRequestedQty: 0,
           returnedReceivedQty: 0,
           cancelledOrderCount: 0,
           returnedOrderCount: 0,
         };
         row.orderedQty += ordered;
+        if (deliveredSuccessfully) {
+          row.successfulQty += ordered;
+          deliveredSuccessfullyQty += ordered;
+          provinceRow.deliveredSuccessfullyQty += ordered;
+        }
         if (cancelled) {
           row.cancelledQty += ordered;
           row.cancelledOrderCount += 1;
@@ -205,6 +219,7 @@ exports.getOrderOutcomeByProvince = async (req, res) => {
 
     const products = [...byProduct.values()].map((row) => ({
       ...row,
+      successfulQty: qty(row.successfulQty),
       netSoldQty: Math.max(0, row.orderedQty - row.cancelledQty),
       returnRate: rate(row.returnedRequestedQty, Math.max(0, row.orderedQty - row.cancelledQty)),
       deliveryFailedQty: qty(row.deliveryFailedQty),
@@ -217,6 +232,8 @@ exports.getOrderOutcomeByProvince = async (req, res) => {
       deliveryFailedCases: qty(row.deliveryFailedCases),
       deliveryFailedOrders: qty(provinceFailedOrders.get(row.province)?.size),
       deliveryFailedQty: qty(row.deliveryFailedQty),
+      successfulOrders: qty(row.successfulOrders),
+      deliveredSuccessfullyQty: qty(row.deliveredSuccessfullyQty),
       outcomeRate: rate(row.cancelledOrders + row.returnedOrders, row.totalOrders),
     })).sort((a, b) => (b.cancelledOrders + b.returnedOrders) - (a.cancelledOrders + a.returnedOrders));
 
@@ -233,8 +250,10 @@ exports.getOrderOutcomeByProvince = async (req, res) => {
           totalOrders: orders.length,
           cancelledOrders,
           returnedOrders,
+          successfulOrders,
           orderedQty,
           cancelledQty,
+          deliveredSuccessfullyQty,
           netSoldQty: Math.max(0, orderedQty - cancelledQty),
           returnedRequestedQty,
           returnedReceivedQty,
