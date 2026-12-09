@@ -1,3 +1,5 @@
+const mongoose = require("mongoose");
+const crypto = require("crypto");
 const Order = require("../models/orders");
 const ShopeeOrder = require("../models/ShopeeOrder");
 const { Product } = require("../models/products");
@@ -33,7 +35,7 @@ const variantKey = (productId, code, name = "") => {
  *
  * Physical stock and sales quantities are never changed here.
  */
-async function reconcileInventoryReservations({ apply = false } = {}) {
+async function reconcileInventoryReservationsUnlocked({ apply = false } = {}) {
   const [products, websiteOrders, shopeeOrders] = await Promise.all([
     Product.find({})
       .select("_id title qty reservedQty variants")
@@ -269,6 +271,57 @@ async function reconcileInventoryReservations({ apply = false } = {}) {
     changes: changedProducts,
     unmatched,
   };
+}
+
+// Distributed lock: prevents two Backend instances (or the admin button
+// and cron) from rebuilding counters at the same time.
+async function reconcileInventoryReservations(options = {}) {
+  if (options.apply !== true) {
+    return reconcileInventoryReservationsUnlocked(options);
+  }
+
+  const collection = mongoose.connection.collection("inventory_reservation_locks");
+  const lockId = "global";
+  const owner = crypto.randomUUID();
+  const now = new Date();
+  const lockDocument = {
+    _id: lockId,
+    owner,
+    expiresAt: new Date(now.getTime() + 2 * 60 * 60 * 1000),
+  };
+
+  try {
+    try {
+      await collection.insertOne(lockDocument);
+    } catch (error) {
+      if (error?.code !== 11000) throw error;
+
+      const expired = await collection.deleteOne({
+        _id: lockId,
+        expiresAt: { $lte: now },
+      });
+
+      if (!expired.deletedCount) {
+        return {
+          success: false,
+          applied: false,
+          blocked: true,
+          locked: true,
+          summary: {},
+          changes: [],
+          unmatched: [],
+          message: "Một Backend khác đang thực hiện đối soát hàng giữ.",
+        };
+      }
+
+      // Another process may win the insert after the expired lock is removed.
+      await collection.insertOne(lockDocument);
+    }
+
+    return await reconcileInventoryReservationsUnlocked(options);
+  } finally {
+    await collection.deleteOne({ _id: lockId, owner }).catch(() => {});
+  }
 }
 
 module.exports = {
