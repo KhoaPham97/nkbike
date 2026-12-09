@@ -12,6 +12,7 @@ const { startShopeeReviewSyncJob } = require("./src/jobs/shopeeReviewSyncJob");
 const { startShopeeStockSyncJob } = require("./src/jobs/shopeeStockSyncJob");
 const { startShopeeDocumentJob } = require("./src/jobs/shopeeDocumentJob");
 const { startLowStockAlertJob } = require("./src/jobs/lowStockAlertJob");
+const { startInventoryReservationReconciliationJob } = require("./src/jobs/inventoryReservationReconciliationJob");
 const chatRoutes = require("./src/routes/chatRoute");
 
 const setupChatSocket = require("./src/socket/chatSocket");
@@ -103,6 +104,13 @@ server.listen(PORT, async () => {
     console.log("[Shopee Stock Sync] Khởi tạo thành công.");
   } catch (error) {
     console.error("[Shopee Stock Sync] Không thể khởi tạo:", error);
+  }
+
+  try {
+    startInventoryReservationReconciliationJob();
+    console.log("[Inventory Reservation Reconciliation] Khởi tạo thành công.");
+  } catch (error) {
+    console.error("[Inventory Reservation Reconciliation] Không thể khởi tạo:", error);
   }
 
   try {
