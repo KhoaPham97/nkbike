@@ -183,15 +183,32 @@ async function reconcileInventoryReservations({ apply = false } = {}) {
       });
 
       if (shouldApply) {
+        const updateSet = {
+          reservedQty: nextProductReserved,
+          updated_at: new Date(),
+        };
+        const arrayFilters = [];
+
+        nextVariants.forEach((variant, index) => {
+          const oldReserved = numberOf(sourceProduct.variants?.[index]?.reservedQty);
+          const nextReserved = numberOf(variant.reservedQty);
+          if (oldReserved === nextReserved) return;
+
+          const identifier = `variant${index}`;
+          updateSet[`variants.$[${identifier}].reservedQty`] = nextReserved;
+
+          const code = clean(variant.variantCode);
+          if (code) {
+            arrayFilters.push({ [`${identifier}.variantCode`]: code });
+          } else {
+            arrayFilters.push({ [`${identifier}.name`]: clean(variant.name) });
+          }
+        });
+
         await Product.updateOne(
           { _id: sourceProduct._id },
-          {
-            $set: {
-              reservedQty: nextProductReserved,
-              variants: nextVariants,
-              updated_at: new Date(),
-            },
-          },
+          { $set: updateSet },
+          arrayFilters.length ? { arrayFilters } : {},
         );
       }
     }
