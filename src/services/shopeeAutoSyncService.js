@@ -114,19 +114,21 @@ function validateEligibleItem(item) {
 
 function getOrderStockStatus(items) {
   const eligibleItems = items.filter(isStockEligible);
+  const hasUnmappedItems = items.some((item) => item.mappingStatus !== "mapped");
+  const hasBlockedItems = items.some(
+    (item) => item.mappingStatus === "mapped" && item.allowStockDeduction !== true,
+  );
 
   if (eligibleItems.length === 0) {
-    return items.some((item) => item.mappingStatus !== "mapped")
-      ? "unmapped"
-      : "pending";
+    if (hasUnmappedItems) return "unmapped";
+    return hasBlockedItems ? "blocked" : "pending";
   }
 
-  const hasUnmappedItems = items.some((item) => item.mappingStatus !== "mapped");
   const allDeducted = eligibleItems.every(
     (item) => toNumber(item.deductedQty) >= getRequiredQty(item),
   );
 
-  if (allDeducted && !hasUnmappedItems) return "deducted";
+  if (allDeducted && !hasUnmappedItems && !hasBlockedItems) return "deducted";
 
   const hasDeducted = eligibleItems.some(
     (item) => toNumber(item.deductedQty) > 0,
@@ -141,6 +143,7 @@ function getOrderStockStatus(items) {
   );
 
   if (hasUnmappedItems) return "unmapped";
+  if (hasBlockedItems) return "blocked";
   return allCovered ? "ready" : "pending";
 }
 function normalizeInventoryBatchEnums(batch) {
@@ -576,6 +579,7 @@ async function reserveShopeeOrder(order) {
       }
 
       variant.reservedQty = currentReserved + needReserve;
+      product.reservedQty = toNumber(product.reservedQty) + needReserve;
 
       await saveProduct(product, session);
 
@@ -871,6 +875,10 @@ async function deductShopeeOrder(order) {
       variant.reservedQty = totalReserved - ownReserved;
 
       product.qty = Math.max(0, toNumber(product.qty) - needDeduct);
+      product.reservedQty = Math.max(
+        0,
+        toNumber(product.reservedQty) - ownReserved,
+      );
 
       // Chỉ tăng số lượng bán khi đơn COMPLETED.
       // Đây là doanh số gộp; hàng hoàn được theo dõi riêng.
@@ -989,6 +997,10 @@ async function releaseShopeeOrder(order) {
       }
 
       variant.reservedQty = currentReserved - itemReserved;
+      product.reservedQty = Math.max(
+        0,
+        toNumber(product.reservedQty) - itemReserved,
+      );
 
       await saveProduct(product, session);
 
