@@ -687,8 +687,12 @@ async function deductFromBatches({
 
   const batches = await findFifoBatches(product._id, item, session);
 
+  // FIFO chỉ được lấy phần chưa được phân bổ giữ cho đơn Website.
+  // Shopee giữ ở cấp biến thể, không có batch allocation riêng;
+  // vì vậy phải loại reservedQty của từng lô trước khi xuất Shopee.
   const availableInBatches = batches.reduce(
-    (sum, batch) => sum + toNumber(batch.remainingQty),
+    (sum, batch) =>
+      sum + Math.max(0, toNumber(batch.remainingQty) - toNumber(batch.reservedQty)),
     0,
   );
 
@@ -706,7 +710,11 @@ async function deductFromBatches({
     if (remaining <= 0) break;
 
     const beforeBatchQty = toNumber(batch.remainingQty);
-    const deductQty = Math.min(beforeBatchQty, remaining);
+    const batchReservedQty = toNumber(batch.reservedQty);
+    const batchAvailableQty = Math.max(0, beforeBatchQty - batchReservedQty);
+    const deductQty = Math.min(batchAvailableQty, remaining);
+
+    if (deductQty <= 0) continue;
 
     batch.remainingQty = beforeBatchQty - deductQty;
 
@@ -802,20 +810,9 @@ async function deductShopeeOrder(order) {
       throw new Error("Chỉ được xuất kho khi đơn Shopee đã COMPLETED.");
     }
 
-    if (existed) {
-      freshOrder.stockDeducted = true;
-      freshOrder.stockDeductedAt =
-        freshOrder.stockDeductedAt || existed.createdAt || new Date();
-
-      freshOrder.stockStatus = "deducted";
-
-      await freshOrder.save({ session });
-
-      await commitTransaction(session);
-
-      return freshOrder;
-    }
-
+    // Giao dịch SHIP có thể đã được tạo cho một phần SKU trước khi
+    // SKU khác được mapping. Không thoát sớm: xử lý phần còn thiếu theo
+    // deductedQty của từng dòng, rồi nối allocation vào giao dịch cũ.
     const allocations = [];
     let totalQty = 0;
 
@@ -888,25 +885,36 @@ async function deductShopeeOrder(order) {
       totalQty += needDeduct;
     }
 
-    await createStockTransaction({
-      session,
-      idempotencyKey,
-      shopId,
-      orderSn,
-      kind: "order_export",
-      allocations,
-      totalQty,
-      note: `Xuất kho FIFO đơn Shopee ${orderSn}`,
-    });
+    if (totalQty > 0) {
+      if (existed) {
+        existed.allocations.push(...allocations);
+        existed.totalQty = toNumber(existed.totalQty) + totalQty;
+        existed.note = `Xuất kho FIFO đơn Shopee ${orderSn} (xuất bổ sung)`;
+        await existed.save({ session });
+      } else {
+        await createStockTransaction({
+          session,
+          idempotencyKey,
+          shopId,
+          orderSn,
+          kind: "order_export",
+          allocations,
+          totalQty,
+          note: `Xuất kho FIFO đơn Shopee ${orderSn}`,
+        });
+      }
+    }
 
     freshOrder.stockStatus = getOrderStockStatus(freshOrder.items);
 
-    const eligibleItems = freshOrder.items.filter(isStockEligible);
-
+    // Một đơn chỉ được đánh dấu xuất hoàn toàn khi TẤT CẢ dòng hàng
+    // đều được mapping/cho phép quản lý kho và đã xuất đủ số lượng.
     const allDeducted =
-      eligibleItems.length > 0 &&
-      eligibleItems.every(
-        (item) => toNumber(item.deductedQty) >= getRequiredQty(item),
+      freshOrder.items.length > 0 &&
+      freshOrder.items.every(
+        (item) =>
+          isStockEligible(item) &&
+          toNumber(item.deductedQty) >= getRequiredQty(item),
       );
 
     freshOrder.stockDeducted = allDeducted;
@@ -1274,7 +1282,10 @@ async function receiveShopeeReturn(order, options = {}) {
 
   const returnSn = toText(options.returnSn);
 
-  const idempotencyKey = `SHOPEE:ORDER:${shopId}:${orderSn}:RETURN`;
+  // Mỗi mã phiếu hoàn có idempotency riêng để hỗ trợ nhiều đợt nhận hàng.
+  // Nếu không có returnSn, giữ khóa FULL để tương thích thao tác hoàn toàn bộ.
+  const idempotencyKey =
+    `SHOPEE:ORDER:${shopId}:${orderSn}:RETURN:${returnSn || "FULL"}`;
   const session = await startTransaction();
 
   try {
