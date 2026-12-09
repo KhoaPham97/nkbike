@@ -362,20 +362,26 @@ async function getInventoryBatchStock({ product, mapping, variant }) {
     (sum, batch) => sum + normalizeStock(batch.remainingQty),
     0,
   );
-  const reservedQty = batches.reduce(
+  // Batch.reservedQty hiện ghi nhận phần phân bổ theo lô của đơn Website.
+  // Shopee reservations được giữ ở Product.variants[].reservedQty, chưa có
+  // batch allocation riêng. Vì vậy số giữ dùng để đồng bộ kênh phải lấy từ
+  // bộ đếm biến thể tổng hợp, không được so bằng tổng reservedQty của lô.
+  const batchReservedQty = batches.reduce(
     (sum, batch) => sum + normalizeStock(batch.reservedQty),
     0,
   );
+  const productReservedQty = normalizeStock(variant.reservedQty);
 
   return {
     physicalQty,
-    reservedQty,
+    reservedQty: productReservedQty,
+    batchReservedQty,
     batchCount: batches.length,
     codedBatchCount: codedBatches.length,
     legacyBatchCount: legacyBatches.length,
     usedLegacyName: legacyBatches.length > 0,
     productQty: normalizeStock(variant.qty),
-    productReservedQty: normalizeStock(variant.reservedQty),
+    productReservedQty,
   };
 }
 // =====================================================
@@ -427,9 +433,13 @@ async function syncOneMapping({ mapping, settings, snapshot, logResult }) {
       `tổng lô=${physicalQty} lệch tồn biến thể=${batchStock.productQty}`,
     );
   }
-  if (reservedQty !== batchStock.productReservedQty) {
+  if (batchStock.batchReservedQty > batchStock.productReservedQty) {
     stockWarnings.push(
-      `giữ theo lô=${reservedQty} lệch giữ theo biến thể=${batchStock.productReservedQty}`,
+      `giữ phân bổ theo lô=${batchStock.batchReservedQty} vượt tổng giữ biến thể=${batchStock.productReservedQty}`,
+    );
+  } else if (batchStock.batchReservedQty < batchStock.productReservedQty) {
+    stockWarnings.push(
+      `giữ theo biến thể=${batchStock.productReservedQty} gồm cả phần Shopee/giữ chưa phân bổ lô; giữ theo lô=${batchStock.batchReservedQty}`,
     );
   }
   if (batchStock.usedLegacyName) {
@@ -460,10 +470,10 @@ async function syncOneMapping({ mapping, settings, snapshot, logResult }) {
   // với tồn biến thể chuẩn trong Product.
   if (
     physicalQty !== batchStock.productQty ||
-    reservedQty !== batchStock.productReservedQty
+    batchStock.batchReservedQty > batchStock.productReservedQty
   ) {
     throw new Error(
-      `Đối soát tồn thất bại ${mapping.variantCode}: tồn lô=${physicalQty}, tồn biến thể=${batchStock.productQty}, giữ theo lô=${reservedQty}, giữ theo biến thể=${batchStock.productReservedQty}, số lô=${batchStock.batchCount} (có mã=${batchStock.codedBatchCount}, lô cũ=${batchStock.legacyBatchCount}). Chưa cập nhật Shopee.`,
+      `Đối soát tồn thất bại ${mapping.variantCode}: tồn lô=${physicalQty}, tồn biến thể=${batchStock.productQty}, giữ phân bổ theo lô=${batchStock.batchReservedQty}, tổng giữ biến thể=${batchStock.productReservedQty}, số lô=${batchStock.batchCount} (có mã=${batchStock.codedBatchCount}, lô cũ=${batchStock.legacyBatchCount}). Chưa cập nhật Shopee.`,
     );
   }
 
