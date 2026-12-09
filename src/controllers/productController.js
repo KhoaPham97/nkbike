@@ -293,11 +293,7 @@ module.exports = {
 
       for (const order of shopeeOrders) {
         for (const item of order.items || []) {
-          if (
-            item.mappingStatus !== "mapped" ||
-            item.allowStockDeduction !== true ||
-            !item.productId
-          ) continue;
+          if (!item.productId) continue;
 
           // ShopeeAutoSyncService cập nhật item.reservedQty khi giữ,
           // xuất kho hoặc giải phóng. Đây là số còn giữ thực tế của đơn.
