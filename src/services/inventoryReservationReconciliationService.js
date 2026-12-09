@@ -116,6 +116,18 @@ async function reconcileInventoryReservations({ apply = false } = {}) {
         continue;
       }
 
+      const status = clean(order.orderStatus).toUpperCase();
+      if (status === "CANCELLED" || status === "COMPLETED") {
+        unmatched.push({
+          source: "shopee",
+          orderCode: order.orderSn,
+          productId,
+          variantCode,
+          qty,
+          reason: `Đơn ${status} vẫn còn reservedQty; cần xử lý trạng thái kho của đơn trước khi đối soát.`,
+        });
+      }
+
       const key = variantKey(productId, variantCode, item.variantName);
       shopeeVariantTotals.set(key, (shopeeVariantTotals.get(key) || 0) + qty);
       shopeeReservationLines += 1;
