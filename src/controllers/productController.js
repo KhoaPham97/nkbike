@@ -1,6 +1,7 @@
 const { Product } = require("../models/products");
 const { Category } = require("../models/category");
 const ShopeeOrder = require("../models/ShopeeOrder");
+const Order = require("../models/orders");
 const InventoryBatch = require("../models/InventoryBatch");
 
 // =====================================================
@@ -210,7 +211,7 @@ module.exports = {
       // Shopee đã mapping nhưng chưa xuất kho.
       // =====================================================
       const productIds = products.map((product) => product._id);
-      const [shopeeOrders, inventoryBatches] = productIds.length
+      const [shopeeOrders, websiteOrders, inventoryBatches] = productIds.length
         ? await Promise.all([
             ShopeeOrder.find({
               "items.productId": { $in: productIds },
@@ -218,14 +219,21 @@ module.exports = {
             })
               .select("items")
               .lean(),
+            Order.find({
+              "items.productId": { $in: productIds },
+              status: { $in: ["pending", "confirmed", "shipping"] },
+              stockReserved: true,
+            })
+              .select("items")
+              .lean(),
             InventoryBatch.find({
               productId: { $in: productIds },
               isActive: true,
             })
-              .select("productId variantCode variantName remainingQty reservedQty")
+              .select("productId variantCode variantName remainingQty")
               .lean(),
           ])
-        : [[], []];
+        : [[], [], []];
 
       const batchByVariantCode = new Map();
       const legacyBatchByVariantName = new Map();
@@ -234,7 +242,6 @@ module.exports = {
       for (const batch of inventoryBatches) {
         const productId = String(batch.productId);
         const remainingQty = Math.max(0, Number(batch.remainingQty) || 0);
-        const reservedQty = Math.max(0, Number(batch.reservedQty) || 0);
         const variantCode = String(batch.variantCode || "").trim();
         const variantName = String(batch.variantName || "").trim();
         const key = productId + ":" + (variantCode || variantName.toLowerCase());
@@ -249,13 +256,36 @@ module.exports = {
           : productId;
         const totals = targetMap.get(targetKey) || {
           physicalQty: 0,
-          reservedQty: 0,
           batchCount: 0,
         };
         totals.physicalQty += remainingQty;
-        totals.reservedQty += reservedQty;
         totals.batchCount += 1;
         targetMap.set(targetKey, totals);
+      }
+
+      const websiteHeldByVariant = new Map();
+      const websiteHeldByLegacyName = new Map();
+      const websiteHeldByProduct = new Map();
+
+      for (const order of websiteOrders) {
+        for (const item of order.items || []) {
+          if (!item.productId) continue;
+          const qty = Math.max(0, Number(item.qty) || 0);
+          if (!qty) continue;
+          const productId = String(item.productId);
+          const variantCode = String(item.variantCode || "").trim();
+          const variantName = String(item.variantName || "").trim().toLowerCase();
+
+          if (variantCode) {
+            const key = productId + ":" + variantCode;
+            websiteHeldByVariant.set(key, (websiteHeldByVariant.get(key) || 0) + qty);
+          } else if (variantName) {
+            const key = productId + ":" + variantName;
+            websiteHeldByLegacyName.set(key, (websiteHeldByLegacyName.get(key) || 0) + qty);
+          } else {
+            websiteHeldByProduct.set(productId, (websiteHeldByProduct.get(productId) || 0) + qty);
+          }
+        }
       }
 
       const shopeeHeldByVariant = new Map();
@@ -313,15 +343,15 @@ module.exports = {
             const physicalQty = hasBatchStock
               ? (codedBatch?.physicalQty || 0) + (legacyBatch?.physicalQty || 0)
               : Math.max(0, Number(variant.qty) || 0);
-            // Không trừ variant.reservedQty lần nữa khi đã lấy reservedQty từ lô.
-            const websiteReservedQty = hasBatchStock
-              ? (codedBatch?.reservedQty || 0) + (legacyBatch?.reservedQty || 0)
-              : Math.max(0, Number(variant.reservedQty) || 0);
-            // Không có lô: variant.reservedQty đã bao gồm cả Website + Shopee.
-            // Có lô: reservedQty của lô là Website, Shopee được trừ riêng.
-            const shopeeReservedQty = hasBatchStock
-              ? shopeeHeldByVariant.get(productId + ":" + variantCode) || 0
-              : 0;
+            // Đếm trực tiếp từ đơn đang giữ, không dùng bộ đếm reservedQty
+            // trên Product vì bộ đếm cũ có thể bị lệch.
+            const websiteReservedQty = variantCode
+              ? websiteHeldByVariant.get(productId + ":" + variantCode) || 0
+              : websiteHeldByLegacyName.get(
+                  productId + ":" + variantName.toLowerCase(),
+                ) || 0;
+            const shopeeReservedQty =
+              shopeeHeldByVariant.get(productId + ":" + variantCode) || 0;
 
             return {
               ...variant,
@@ -346,9 +376,7 @@ module.exports = {
         const physicalQty = productBatch
           ? productBatch.physicalQty
           : Math.max(0, Number(product.qty) || 0);
-        const websiteReservedQty = productBatch
-          ? productBatch.reservedQty
-          : Math.max(0, Number(product.reservedQty) || 0);
+        const websiteReservedQty = websiteHeldByProduct.get(productId) || 0;
         const shopeeReservedQty = shopeeHeldByProduct.get(productId) || 0;
 
         return {
