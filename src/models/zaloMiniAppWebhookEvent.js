@@ -10,7 +10,7 @@ const zaloMiniAppWebhookEventSchema = new mongoose.Schema(
     receivedAt: { type: Date, default: Date.now },
     status: {
       type: String,
-      enum: ["pending_identity_match", "processed", "ignored"],
+      enum: ["pending_identity_match", "pending_data_erasure", "processed", "ignored"],
       default: "pending_identity_match",
       index: true,
     },
