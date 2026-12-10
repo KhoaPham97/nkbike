@@ -26,7 +26,7 @@ const corsOptions = {
   },
   credentials: true,
   methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization", "Accept", "Origin", "X-Requested-With"],
+  allowedHeaders: ["Content-Type", "Authorization", "Accept", "Origin", "X-Requested-With", "X-ZEvent-Signature"],
   optionsSuccessStatus: 204,
   maxAge: 86400,
 };
@@ -81,6 +81,7 @@ const orderOutcomeAnalyticsRoute = require("./src/routes/orderOutcomeAnalyticsRo
 const tiktokShopRouter = require("./src/routes/tiktokShopRouter");
 const taxRoutes = require("./src/routes/taxRoutes");
 const stockAlertRoutes = require("./src/routes/stockAlertRoutes");
+const zaloMiniAppWebhookRoute = require("./src/routes/zaloMiniAppWebhookRoute");
 
 require("./src/db/mongoose");
 
@@ -112,5 +113,6 @@ app.use("/api/tiktok", tiktokShopRouter);
 app.use("/api/tax", taxRoutes);
 app.use("/api/stock-alerts", stockAlertRoutes);
 app.use("/api/media", mediaRoutes);
+app.use("/api/zalo-mini-app", zaloMiniAppWebhookRoute);
 
 module.exports = app;
