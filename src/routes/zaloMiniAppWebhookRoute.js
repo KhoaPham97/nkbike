@@ -143,6 +143,12 @@ router.post("/webhook", async (req, res) => {
         if (!previousEvent || !linkedCustomer) {
           return res.status(200).json({ success: true, duplicate: true });
         }
+        if (previousEvent.status !== "pending_data_erasure") {
+          await ZaloMiniAppWebhookEvent.updateOne(
+            { eventKey },
+            { $set: { status: "pending_data_erasure", processingNote } },
+          );
+        }
       } else {
         throw error;
       }
