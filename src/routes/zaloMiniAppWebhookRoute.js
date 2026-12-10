@@ -137,8 +137,15 @@ router.post("/webhook", async (req, res) => {
         processingNote,
       });
     } catch (error) {
-      if (error?.code === 11000) return res.status(200).json({ success: true, duplicate: true });
-      throw error;
+      if (error?.code === 11000) {
+        // Retry the side effect if the event was persisted but the customer update failed.
+        const previousEvent = await ZaloMiniAppWebhookEvent.findOne({ eventKey }).lean();
+        if (!previousEvent || !linkedCustomer) {
+          return res.status(200).json({ success: true, duplicate: true });
+        }
+      } else {
+        throw error;
+      }
     }
 
     if (linkedCustomer) {
