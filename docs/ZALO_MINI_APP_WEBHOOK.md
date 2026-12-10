@@ -18,12 +18,12 @@ Never put the Zalo API Key or customer JWT secret in the frontend or GitHub. Set
 ## Identity linking
 
 1. The customer signs in using the existing `POST /api/customers/login` endpoint and receives a customer JWT.
-2. The Mini App obtains `getAccessToken()` and `getUserID()` from ZMP SDK.
+2. In the Account/Profile page, the customer enters their existing Nhật Khang Bike username and password. The Mini App obtains `getAccessToken()` and `getUserID()` from ZMP SDK after login.
 3. Send both values to `/api/zalo-mini-app/identity/link` with the customer JWT in `Authorization: Bearer ...`.
 4. The backend resolves the user identity from Zalo Graph using the Access Token; it does not trust the browser-supplied UID alone.
 5. A unique sparse index prevents one Zalo UID from being linked to multiple customer records.
 
-The helper `src/utils/zaloIdentity.ts` in the Mini App repository performs this request. It must be called after customer login, while the customer JWT is available. The current Mini App does not yet have its customer-login flow wired to this helper, so guest users must sign in before their existing customer profile can be linked.
+The helper `src/utils/zaloIdentity.ts` in the Mini App repository performs this request. It must be called after customer login, while the customer JWT is available. The Mini App now includes a customer login panel in the Account/Profile page. After a successful login, it stores the customer JWT and basic customer display data in Zalo nativeStorage, then attempts identity linking automatically. If linking fails, the signed-in customer can retry from the same panel. Guest users must sign in before their existing customer profile can be linked.
 
 ## Revocation handling
 
