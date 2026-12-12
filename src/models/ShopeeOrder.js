@@ -191,6 +191,8 @@ const shopeeOrderSchema = new mongoose.Schema(
       default: 0,
     },
 
+    trackingNumber: { type: String, default: "", trim: true, index: true },
+
     shippingCarrier: {
       type: String,
       default: "",
