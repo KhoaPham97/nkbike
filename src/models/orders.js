@@ -142,6 +142,8 @@ const orderSchema = new mongoose.Schema(
       index: true,
     },
 
+    trackingNumber: { type: String, default: "", trim: true, index: true },
+
     customerId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "customers",
