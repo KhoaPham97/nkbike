@@ -32,7 +32,7 @@ function normalizeOrder(shopId, raw) {
     shopId: String(shopId),
     orderId: String(raw.id || raw.order_id || ""),
     status: String(raw.status || raw.order_status || ""),
-    trackingNumber: String(raw.tracking_number || raw.trackingNumber || raw.shipping?.tracking_number || raw.package_list?.[0]?.tracking_number || ""),
+    trackingNumber: String(raw.tracking_number || raw.trackingNumber || raw.shipping?.tracking_number || raw.shipping_info?.tracking_number || raw.tracking_info?.tracking_number || raw.package_list?.find((p) => p.tracking_number)?.tracking_number || raw.packages?.find((p) => p.tracking_number)?.tracking_number || raw.package_info?.tracking_number || ""),
     buyerUserId: String(raw.buyer_user_id || ""),
     recipientName: address.name || address.recipient_name || "",
     recipientPhone: address.phone_number || address.phone || "",
@@ -166,7 +166,14 @@ exports.syncOrders = async (req, res) => {
     : [];
   const mappingBySku = new Map(skuMappings.map((item) => [String(item.skuId), item]));
   for (const row of rows) {
-    const normalized = normalizeOrder(shopId, row);
+    let detailed = row;
+    try {
+      const detail = await service.getOrderDetail(shopId, row.id || row.order_id);
+      detailed = { ...row, ...detail, ...((detail.order || detail.order_detail) || {}) };
+    } catch (detailError) {
+      console.warn("[TikTok Shop] Không lấy được chi tiết đơn:", row.id || row.order_id, detailError.message);
+    }
+    const normalized = normalizeOrder(shopId, detailed);
     if (!normalized.orderId) continue;
     normalized.items = normalized.items.map((item) => {
       const mapping = mappingBySku.get(String(item.skuId));
