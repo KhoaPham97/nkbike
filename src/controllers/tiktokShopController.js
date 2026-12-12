@@ -32,6 +32,7 @@ function normalizeOrder(shopId, raw) {
     shopId: String(shopId),
     orderId: String(raw.id || raw.order_id || ""),
     status: String(raw.status || raw.order_status || ""),
+    trackingNumber: String(raw.tracking_number || raw.trackingNumber || raw.shipping?.tracking_number || raw.package_list?.[0]?.tracking_number || ""),
     buyerUserId: String(raw.buyer_user_id || ""),
     recipientName: address.name || address.recipient_name || "",
     recipientPhone: address.phone_number || address.phone || "",
