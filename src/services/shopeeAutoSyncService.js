@@ -211,6 +211,8 @@ function normalizeOrder(order) {
 
     shippingCarrier: toText(order.shipping_carrier || order.shippingCarrier),
 
+    trackingNumber: toText(order.tracking_number || order.trackingNumber || order.package_list?.[0]?.tracking_number || order.logistics_info?.[0]?.tracking_number),
+
     createTime: toShopeeDate(order.create_time ?? order.createTime),
 
     updateTime: toShopeeDate(order.update_time ?? order.updateTime),
