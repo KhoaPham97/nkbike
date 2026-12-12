@@ -613,6 +613,20 @@ async function getShopeeOrderDetails(shopId, orderSnList) {
 // Không trừ tồn kho.
 // =====================================================
 
+
+async function getShopeeTrackingNumber(shopId, orderSn, packageNumber = "") {
+  const params = { order_sn: String(orderSn) };
+  if (packageNumber) params.package_number = String(packageNumber);
+  const data = await callShopeeShopApi({
+    shopId: String(shopId),
+    path: "/api/v2/logistics/get_tracking_number",
+    method: "GET",
+    params,
+  });
+  const response = data.response || data;
+  return String(response.tracking_number || response.trackingNumber || "").trim();
+}
+
 async function getShopeeOrders({
   shopId,
   timeFrom,
@@ -1205,6 +1219,7 @@ module.exports = {
   handleShopeeCallback,
   refreshShopeeAccessToken,
   getShopeeOrders,
+  getShopeeTrackingNumber,
 
   // Sản phẩm và SKU Shopee
   getShopeeProducts,
