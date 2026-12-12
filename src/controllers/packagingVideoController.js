@@ -85,7 +85,8 @@ exports.createUploadSignature = async (req, res) => {
     }
     const publicId = "pack-" + require("crypto").randomUUID();
     const timestamp = Math.floor(Date.now() / 1000);
-    const params = { access_mode: "authenticated", folder: FOLDER, public_id: publicId, timestamp };
+    const context = `platform=${platform}|orderId=${orderId}|trackingNumber=${trackingNumber}`;
+    const params = { access_mode: "authenticated", context, folder: FOLDER, public_id: publicId, timestamp };
     const signature = cloudinary.utils.api_sign_request(params, process.env.CLOUDINARY_API_SECRET);
     return res.json({
       success: true,
@@ -109,7 +110,17 @@ exports.completeUpload = async (req, res) => {
         typeof publicId !== "string" || !publicId.startsWith(FOLDER + "/pack-")) {
       return res.status(400).json({ success: false, message: "Dữ liệu video không hợp lệ." });
     }
-    const result = await cloudinary.api.resource(publicId, { resource_type: "video", type: "authenticated" });
+    const [orderRecord, result] = await Promise.all([
+      platform === "shopee" ? ShopeeOrder.findOne({ shopId: String(req.body.shopId || ""), orderSn: String(orderId), trackingNumber: String(trackingNumber) }).lean()
+        : platform === "tiktok" ? TikTokOrder.findOne({ shopId: String(req.body.shopId || ""), orderId: String(orderId), trackingNumber: String(trackingNumber) }).lean()
+        : Order.findOne({ _id: String(orderId), trackingNumber: String(trackingNumber) }).lean(),
+      cloudinary.api.resource(publicId, { resource_type: "video", type: "authenticated" }),
+    ]);
+    if (!orderRecord) return res.status(409).json({ success: false, message: "Không xác minh được mã vận đơn thuộc đơn hàng này. Video chưa được liên kết." });
+    const customContext = result.context?.custom || {};
+    if (customContext.platform !== platform || customContext.orderId !== String(orderId) || customContext.trackingNumber !== String(trackingNumber)) {
+      return res.status(403).json({ success: false, message: "Thông tin video không khớp đơn hàng đã ký." });
+    }
     const duration = Number(result.duration || 0);
     const bytes = Number(result.bytes || 0);
     if (!Number.isFinite(duration) || duration <= 0 || duration > MAX_SECONDS || bytes <= 0 || bytes > MAX_BYTES) {
