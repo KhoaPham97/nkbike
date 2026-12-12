@@ -77,6 +77,7 @@ const shopeeInventoryRouter = require("./src/routes/shopeeInventoryRouter");
 const skuRoutes = require("./src/routes/skuRoutes");
 const shopeeReviewRoutes = require("./src/routes/shopeeReviewRoutes");
 const mediaRoutes = require("./src/routes/mediaRoute");
+const packagingVideoRoutes = require("./src/routes/packagingVideoRoute");
 const orderOutcomeAnalyticsRoute = require("./src/routes/orderOutcomeAnalyticsRoute");
 const tiktokShopRouter = require("./src/routes/tiktokShopRouter");
 const taxRoutes = require("./src/routes/taxRoutes");
@@ -113,6 +114,7 @@ app.use("/api/tiktok", tiktokShopRouter);
 app.use("/api/tax", taxRoutes);
 app.use("/api/stock-alerts", stockAlertRoutes);
 app.use("/api/media", mediaRoutes);
+app.use("/api/packaging-videos", packagingVideoRoutes);
 app.use("/api/zalo-mini-app", zaloMiniAppWebhookRoute);
 
 module.exports = app;
