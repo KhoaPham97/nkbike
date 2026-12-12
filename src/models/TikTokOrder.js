@@ -17,6 +17,7 @@ const schema = new mongoose.Schema({
   shopId: { type: String, required: true, index: true },
   orderId: { type: String, required: true },
   status: { type: String, default: "", index: true },
+  trackingNumber: { type: String, default: "", trim: true, index: true },
   buyerUserId: { type: String, default: "" },
   buyerMessage: { type: String, default: "" },
   recipientName: { type: String, default: "" },
