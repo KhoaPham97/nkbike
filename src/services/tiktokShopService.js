@@ -153,6 +153,10 @@ async function searchOrders(shopId, { pageToken, startTime, endTime, pageSize = 
   return apiRequest({ path: "/order/202309/orders/search", method: "POST", shopId, query, body });
 }
 
+async function getOrderDetail(shopId, orderId) {
+  return apiRequest({ path: `/order/202309/orders/${encodeURIComponent(String(orderId))}`, method: "GET", shopId });
+}
+
 async function searchProducts(shopId, { pageToken, pageSize = 100 } = {}) {
   const query = { page_size: Math.min(100, Math.max(1, Number(pageSize) || 100)) };
   if (pageToken) query.page_token = pageToken;
@@ -180,5 +184,5 @@ async function updateSkuInventory(shopId, productId, skuId, warehouseId, quantit
 module.exports = {
   config, signature, parseTiktok, exchangeCode, refreshAuthorization,
   getAuthorization, apiRequest, getAuthorizedShops, buildAuthorizationUrl,
-  searchOrders, searchProducts, searchReturns, updateSkuInventory,
+  searchOrders, getOrderDetail, searchProducts, searchReturns, updateSkuInventory,
 };
