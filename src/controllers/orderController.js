@@ -1168,6 +1168,7 @@ const createOrderAsync = async (req, res) => {
       customerName = "",
       customerPhone = "",
       customerAddress = "",
+      trackingNumber = "",
       items = [],
       discount = 0,
       shippingFee = 0,
@@ -1365,6 +1366,7 @@ const createOrderAsync = async (req, res) => {
         customerName: customer?.name || String(customerName || "").trim(),
         customerPhone: customer?.phone || String(customerPhone || "").trim(),
         customerAddress: customer?.address || String(customerAddress || "").trim(),
+        trackingNumber: String(trackingNumber || "").trim().slice(0, 100),
 
         items: orderItems,
 
