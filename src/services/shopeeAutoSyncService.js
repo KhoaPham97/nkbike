@@ -10,7 +10,7 @@ const { Product } = require("../models/products");
 const InventoryBatch = require("../models/InventoryBatch");
 const InventoryHistory = require("../models/inventoryHistory");
 
-const { getShopeeOrders } = require("./shopeeService");
+const { getShopeeOrders, getShopeeTrackingNumber } = require("./shopeeService");
 
 // =====================================================
 // CONFIG
@@ -211,7 +211,7 @@ function normalizeOrder(order) {
 
     shippingCarrier: toText(order.shipping_carrier || order.shippingCarrier),
 
-    trackingNumber: toText(order.tracking_number || order.trackingNumber || order.package_list?.[0]?.tracking_number || order.logistics_info?.[0]?.tracking_number),
+    trackingNumber: toText(order.tracking_number || order.trackingNumber || order.package_list?.find((p) => p.tracking_number)?.tracking_number || order.logistics_info?.[0]?.tracking_number || order.shipping?.tracking_number),
 
     createTime: toShopeeDate(order.create_time ?? order.createTime),
 
@@ -1133,6 +1133,14 @@ async function syncOneShop(shop, onOrderProgress = null) {
     for (const rawOrder of orders) {
       try {
         const normalized = normalizeOrder(rawOrder);
+        if (!normalized.trackingNumber) {
+          const packageNumber = rawOrder.package_list?.[0]?.package_number || rawOrder.package_number || "";
+          try {
+            normalized.trackingNumber = await getShopeeTrackingNumber(shopId, normalized.orderSn, packageNumber);
+          } catch (trackingError) {
+            console.warn("[Shopee Auto Sync] Không lấy được mã vận đơn:", normalized.orderSn, trackingError.message);
+          }
+        }
 
         if (!normalized.orderSn) {
           throw new Error("Đơn Shopee không có order_sn");
