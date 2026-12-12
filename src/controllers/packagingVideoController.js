@@ -92,7 +92,7 @@ exports.createUploadSignature = async (req, res) => {
       success: true,
       cloudName: process.env.CLOUDINARY_CLOUD_NAME,
       apiKey: process.env.CLOUDINARY_API_KEY,
-      timestamp, signature, publicId, folder: FOLDER,
+      timestamp, signature, publicId, folder: FOLDER, context,
       resourceType: "video", accessMode: "authenticated",
       maxBytes: MAX_BYTES, maxDurationSeconds: MAX_SECONDS,
     });
