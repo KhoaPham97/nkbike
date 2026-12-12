@@ -15,12 +15,20 @@ function configureCloudinary() {
 }
 
 function trackingFilter(value) {
+  const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const exact = new RegExp("^" + escaped + "$", "i");
   return { $or: [
-    { trackingNumber: value }, { trackingNo: value }, { tracking_number: value },
-    { logisticsTrackingNo: value }, { logisticsTrackingNumber: value },
-    { "rawData.tracking_number": value }, { "rawData.trackingNumber": value },
-    { "rawData.logistics_tracking_no": value }, { "rawData.shipping.tracking_number": value },
-    { "rawData.package_list.tracking_number": value },
+    { trackingNumber: exact }, { trackingNo: exact }, { tracking_number: exact },
+    { logisticsTrackingNo: exact }, { logisticsTrackingNumber: exact },
+    { "rawData.tracking_number": exact }, { "rawData.trackingNumber": exact },
+    { "rawData.logistics_tracking_no": exact },
+    { "rawData.shipping.tracking_number": exact },
+    { "rawData.shipping_info.tracking_number": exact },
+    { "rawData.shippingInfo.trackingNumber": exact },
+    { "rawData.tracking_info.tracking_number": exact },
+    { "rawData.package_list.tracking_number": exact },
+    { "rawData.packages.tracking_number": exact },
+    { "rawData.package_info.tracking_number": exact },
   ] };
 }
 
@@ -30,7 +38,8 @@ function publicOrder(platform, row) {
   const raw = row.rawData || {};
   const trackingNumber = String(row.trackingNumber || row.trackingNo || row.tracking_number || row.logisticsTrackingNo ||
     raw.tracking_number || raw.trackingNumber || raw.logistics_tracking_no || raw.shipping?.tracking_number ||
-    raw.package_list?.tracking_number || "");
+    raw.shipping_info?.tracking_number || raw.shippingInfo?.trackingNumber || raw.tracking_info?.tracking_number ||
+    raw.package_list?.find((p) => p.tracking_number)?.tracking_number || raw.packages?.find((p) => p.tracking_number)?.tracking_number || raw.package_info?.tracking_number || "");
   const items = (row.items || []).map((item) => ({
     name: item.itemName || item.productName || item.productTitle || "Sản phẩm",
     variant: item.modelName || item.skuName || item.variantName || "",
