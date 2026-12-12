@@ -15,20 +15,18 @@ function configureCloudinary() {
 }
 
 function trackingFilter(value) {
-  const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const exact = new RegExp("^" + escaped + "$", "i");
   return { $or: [
-    { trackingNumber: exact }, { trackingNo: exact }, { tracking_number: exact },
-    { logisticsTrackingNo: exact }, { logisticsTrackingNumber: exact },
-    { "rawData.tracking_number": exact }, { "rawData.trackingNumber": exact },
-    { "rawData.logistics_tracking_no": exact },
-    { "rawData.shipping.tracking_number": exact },
-    { "rawData.shipping_info.tracking_number": exact },
-    { "rawData.shippingInfo.trackingNumber": exact },
-    { "rawData.tracking_info.tracking_number": exact },
-    { "rawData.package_list.tracking_number": exact },
-    { "rawData.packages.tracking_number": exact },
-    { "rawData.package_info.tracking_number": exact },
+    { trackingNumber: value }, { trackingNo: value }, { tracking_number: value },
+    { logisticsTrackingNo: value }, { logisticsTrackingNumber: value },
+    { "rawData.tracking_number": value }, { "rawData.trackingNumber": value },
+    { "rawData.logistics_tracking_no": value },
+    { "rawData.shipping.tracking_number": value },
+    { "rawData.shipping_info.tracking_number": value },
+    { "rawData.shippingInfo.trackingNumber": value },
+    { "rawData.tracking_info.tracking_number": value },
+    { "rawData.package_list.tracking_number": value },
+    { "rawData.packages.tracking_number": value },
+    { "rawData.package_info.tracking_number": value },
   ] };
 }
 
