@@ -406,7 +406,7 @@ async function upsertShopeeOrder(shopId, normalized) {
     paymentMethod: normalized.paymentMethod,
     totalAmount: normalized.totalAmount,
     shippingCarrier: normalized.shippingCarrier,
-    trackingNumber: normalized.trackingNumber,
+    trackingNumber: toText(normalized.trackingNumber) || toText(existing?.trackingNumber),
 
     createTime: normalized.createTime,
     updateTime: normalized.updateTime,
