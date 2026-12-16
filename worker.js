@@ -1698,6 +1698,83 @@ async function handleShopeeStockRead(request,env,db,headers,url) {
 }
 
 
+
+
+async function enrichShopeeOrdersWithCost(orders,db) {
+  if(!orders.length)return orders;
+  const orderSns=orders.map(o=>String(o.orderSn||"")).filter(Boolean),shopIds=[...new Set(orders.map(o=>String(o.shopId||"")))];
+  const productIds=[...new Set(orders.flatMap(o=>(o.items||[]).map(i=>String(i.productId||""))).filter(ObjectId.isValid))].map(x=>new ObjectId(x));
+  const [tx,products]=await Promise.all([
+    db.collection("shopeestocktransactions").find({shopId:{$in:shopIds},orderSn:{$in:orderSns},kind:{$in:["order_export","return_import"]},status:"completed"}).toArray(),
+    productIds.length?db.collection("products").find({_id:{$in:productIds}},{projection:{_id:1,title:1,code:1,variants:1}}).toArray():[]
+  ]);
+  const productMap=new Map(products.map(p=>[String(p._id),p])),txMap=new Map();
+  for(const row of tx){const key=String(row.shopId)+":"+String(row.orderSn);if(!txMap.has(key))txMap.set(key,[]);txMap.get(key).push(row);}
+  return orders.map(order=>{
+    const orderTx=txMap.get(String(order.shopId)+":"+String(order.orderSn))||[];
+    const items=(order.items||[]).map(item=>{
+      const productId=String(item.productId||""),variantCode=String(item.variantCode||"").trim(),product=productMap.get(productId);
+      const variant=(product?.variants||[]).find(v=>String(v.variantCode||"").trim()===variantCode);
+      const requiredQty=Math.ceil(Math.max(0,Number(item.quantity)||0)*Math.max(1,Number(item.quantityMultiplier)||1));
+      let fifoCost=0,fifoQty=0,returnedCost=0,returnedQty=0;
+      for(const t of orderTx)for(const a of t.allocations||[])if(String(a.productId||"")===productId&&String(a.variantCode||"").trim()===variantCode){
+        const qty=Math.max(0,Number(a.qty)||0),amount=qty*Math.max(0,Number(a.unitCost)||0);
+        if(t.kind==="order_export"){fifoQty+=qty;fifoCost+=amount;}else if(t.kind==="return_import"){returnedQty+=qty;returnedCost+=amount;}
+      }
+      const netFifoQty=Math.max(0,fifoQty-returnedQty),netFifoCost=Math.max(0,fifoCost-returnedCost),fallbackUnitCost=Math.max(0,Number(variant?.unitCost)||0);
+      const missingQty=Math.max(0,requiredQty-netFifoQty),estimatedCost=missingQty*fallbackUnitCost,totalCostCny=netFifoCost+estimatedCost,unitCostCny=requiredQty>0?totalCostCny/requiredQty:0;
+      let costSource="missing";
+      if(netFifoQty>=requiredQty&&requiredQty>0)costSource="FIFO";
+      else if(netFifoQty>0&&fallbackUnitCost>0)costSource="FIFO + unitCost ước tính";
+      else if(netFifoQty>0)costSource="FIFO (thiếu dữ liệu hoàn)";
+      else if(fallbackUnitCost>0)costSource="unitCost ước tính";
+      return {...item,productTitle:product?.title||"",productCode:product?.code||"",requiredQty,unitCostCny,totalCostCny,fifoCostCny:netFifoCost,fifoQty:netFifoQty,costSource,hasCost:totalCostCny>0};
+    });
+    return {...order,items,totalCostCny:items.reduce((s,i)=>s+(Number(i.totalCostCny)||0),0),hasCostData:items.length>0&&items.every(i=>i.hasCost)};
+  });
+}
+async function handleShopeeOrderReads(request,env,db,headers,url) {
+  const auth=await requireAdmin(request,env,db.collection("users"));if(auth.error)return auth.error;
+  const path=pathname(url),q=url.searchParams,orders=db.collection("shopeeorders");
+  if(path==="/api/shopee/orders") {
+    const page=Math.max(1,Number(q.get("page"))||1),limit=Math.min(100,Math.max(1,Number(q.get("limit"))||20)),filter={};
+    if(q.get("shopId"))filter.shopId=String(q.get("shopId")).trim();
+    if(q.get("orderStatus")&&q.get("orderStatus")!=="all")filter.orderStatus=String(q.get("orderStatus")).trim().toUpperCase();
+    if(q.get("stockStatus")&&q.get("stockStatus")!=="all")filter.stockStatus=String(q.get("stockStatus"));
+    const fromTime=Number(q.get("from"))||0,toTime=Number(q.get("to"))||0;
+    if(fromTime>0||toTime>0){filter.createTime={};if(fromTime>0)filter.createTime.$gte=new Date(fromTime);if(toTime>0)filter.createTime.$lte=new Date(toTime);}
+    const keyword=String(q.get("search")||"").trim();
+    if(keyword){const rx={$regex:workerEscapeRegex(keyword),$options:"i"};filter.$or=[{orderSn:rx},{buyerUsername:rx},{buyerUserId:rx},{recipientName:rx},{recipientPhone:rx},{recipientAddress:rx},{shippingCarrier:rx},{"items.itemName":rx},{"items.itemSku":rx},{"items.variationSku":rx},{"items.variantCode":rx}];}
+    const [rows,total]=await Promise.all([orders.find(filter).sort({createTime:-1,_id:-1}).skip((page-1)*limit).limit(limit).toArray(),orders.countDocuments(filter)]);
+    const enriched=await enrichShopeeOrdersWithCost(rows,db),totalPages=Math.max(Math.ceil(total/limit),1);
+    return json({success:true,orders:enriched,pagination:{total,page,limit,totalPages,hasMore:page<totalPages}},200,headers);
+  }
+  const detail=path.match(/^\/api\/shopee\/orders\/([^/]+)$/);
+  if(detail&&request.method==="GET") {
+    const orderSn=decodeURIComponent(detail[1]),filter={orderSn};if(q.get("shopId"))filter.shopId=String(q.get("shopId")).trim();
+    const order=await orders.findOne(filter);if(!order)return json({success:false,message:"Không tìm thấy đơn Shopee"},404,headers);
+    const [enriched]=await enrichShopeeOrdersWithCost([order],db);
+    return json({success:true,order:enriched||order},200,headers);
+  }
+  if(path==="/api/shopee/sync/status") {
+    const shops=await db.collection("shopeeshops").find({status:"connected"}).project({shopId:1,shopName:1,shop_name:1,status:1}).toArray();
+    const shopIds=shops.map(s=>String(s.shopId));
+    const [totalOrders,orderStatusStats,stockStatusStats,latestOrder,shopStats]=await Promise.all([
+      orders.countDocuments({shopId:{$in:shopIds}}),
+      orders.aggregate([{$match:{shopId:{$in:shopIds}}},{$group:{_id:"$orderStatus",count:{$sum:1}}}]).toArray(),
+      orders.aggregate([{$match:{shopId:{$in:shopIds}}},{$group:{_id:"$stockStatus",count:{$sum:1}}}]).toArray(),
+      orders.find({shopId:{$in:shopIds}}).sort({lastSyncedAt:-1}).project({shopId:1,orderSn:1,lastSyncedAt:1}).limit(1).next(),
+      orders.aggregate([{$match:{shopId:{$in:shopIds}}},{$group:{_id:"$shopId",totalOrders:{$sum:1},lastSyncedAt:{$max:"$lastSyncedAt"}}}]).toArray()
+    ]);
+    const statsMap=new Map(shopStats.map(s=>[String(s._id),s]));
+    const shopResults=shops.map(shop=>{const stats=statsMap.get(String(shop.shopId));return {shopId:String(shop.shopId),shopName:shop.shopName||shop.shop_name||"",status:shop.status,totalOrders:stats?.totalOrders||0,lastSyncedAt:stats?.lastSyncedAt||null};});
+    const toStats=rows=>rows.reduce((out,row)=>{out[row._id||"unknown"]=row.count;return out;},{});
+    return json({success:true,summary:{connectedShops:shops.length,totalOrders,lastSyncedAt:latestOrder?.lastSyncedAt||null,orderStatus:toStats(orderStatusStats),stockStatus:toStats(stockStatusStats)},shops:shopResults},200,headers);
+  }
+  return json({success:false,error:"API_NOT_MIGRATED",path},501,headers);
+}
+
+
 async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
   if (cronExpression !== "17 20 * * *") {
     console.warn("[Worker Cron] No handler registered for cron:", cronExpression);
@@ -1796,6 +1873,17 @@ export default {
       }
       if (path === "/api/vehicles" || path.startsWith("/api/vehicles/")) {
         return await handleVehicleRead(request, env, db, headers, url);
+      }
+
+
+      if (path === "/api/shopee/orders" || /^\/api\/shopee\/orders\/[^/]+$/.test(path) || path === "/api/shopee/sync/status") {
+        if (request.method === "GET") return await handleShopeeOrderReads(request, env, db, headers, url);
+      }
+      if (path.startsWith("/api/shopee/stock/") || path.startsWith("/api/shopee/auto-stock/") || path === "/api/shopee/rawdata-backfill/status" || /^\/api\/shopee\/orders\/[^/]+\/stock\/history$/.test(path)) {
+        if (request.method === "GET") return await handleShopeeStockRead(request, env, db, headers, url);
+      }
+      if (path.startsWith("/api/shopee/management/") || path.startsWith("/api/shopee/reviews/") || path.startsWith("/api/shopee/sync-runs/") || (path === "/api/shopee/shops" && request.method === "GET")) {
+        if (request.method === "GET") return await handleShopeeReadManagement(request, env, db, headers, url);
       }
 
       if (path === "/api/admin/order-outcomes" || path.startsWith("/api/admin/order-outcomes/")) {
