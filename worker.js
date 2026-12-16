@@ -816,6 +816,70 @@ async function handleInventoryRead(request, env, db, headers, url) {
   return json({success:false,error:"API_NOT_MIGRATED",path},501,headers);
 }
 
+
+
+async function handleCategoryRead(request, db, headers, url) {
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  const categories = db.collection("categories");
+  if (path === "/api/categorys" && request.method === "GET") {
+    const rows = await categories.find({}).sort({ name: 1 }).toArray();
+    return json({ success: true, categorys: rows, total: rows.length }, 200, headers);
+  }
+  const match = path.match(/^\/api\/categorys\/([^/]+)$/);
+  if (match && request.method === "GET") {
+    if (!ObjectId.isValid(match[1])) return json({ success: false, message: "ID danh mục không hợp lệ" }, 400, headers);
+    const category = await categories.findOne({ _id: new ObjectId(match[1]) });
+    if (!category) return json({ success: false, message: "Không tìm thấy danh mục" }, 404, headers);
+    return json({ success: true, category }, 200, headers);
+  }
+  return json({ success: false, error: "API_NOT_MIGRATED", path }, 501, headers);
+}
+
+async function handleCostRead(request, env, db, headers, url) {
+  const auth = await requireAdmin(request, env, db.collection("users"));
+  if (auth.error) return auth.error;
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
+  const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 30));
+  if (path === "/api/admin/cost-management") {
+    const search = String(url.searchParams.get("search") || "").trim().slice(0, 100);
+    const type = String(url.searchParams.get("type") || "all");
+    const filter = {};
+    if (["1", "2", "3"].includes(type)) filter.type = type;
+    if (search) filter.$or = ["title", "code", "brand"].map(key => ({ [key]: { $regex: workerEscapeRegex(search), $options: "i" } }));
+    const products = await db.collection("products").find(filter, { projection: { title:1, code:1, type:1, thumbnail:1, variants:1 } }).sort({ title:1 }).toArray();
+    let rows = products.flatMap(product => (product.variants || []).map((variant, variantIndex) => ({
+      productId:String(product._id), productTitle:product.title || "", productCode:product.code || "",
+      type:product.type || "1", thumbnail:product.thumbnail || "", variantIndex,
+      variantName:variant.name || "", sku:variant.sku || variant.code || "",
+      unitCost:Number(variant.unitCost || 0), qty:Number(variant.qty || 0),
+      price:Number(variant.price || 0), defaultPrice:Number(variant.defaultPrice || 0),
+    })));
+    const status = String(url.searchParams.get("costStatus") || "all");
+    if (status === "missing") rows = rows.filter(row => row.unitCost <= 0);
+    if (status === "set") rows = rows.filter(row => row.unitCost > 0);
+    const total = rows.length;
+    const summary = {
+      variants:products.reduce((n,p)=>n+(p.variants || []).length,0),
+      missing:products.reduce((n,p)=>n+(p.variants || []).filter(v=>Number(v.unitCost || 0)<=0).length,0),
+      configured:products.reduce((n,p)=>n+(p.variants || []).filter(v=>Number(v.unitCost || 0)>0).length,0),
+    };
+    return json({ success:true, items:rows.slice((page-1)*limit,page*limit), summary, pagination:{page,limit,total,totalPages:Math.ceil(total/limit),hasMore:page*limit<total} },200,headers);
+  }
+  if (path === "/api/admin/cost-management/history") {
+    const filter = {};
+    const productId = String(url.searchParams.get("productId") || "");
+    if (productId && ObjectId.isValid(productId)) filter.productId = new ObjectId(productId);
+    const history = db.collection("costhistories");
+    const [items,total] = await Promise.all([
+      history.find(filter).sort({createdAt:-1}).skip((page-1)*limit).limit(limit).toArray(),
+      history.countDocuments(filter),
+    ]);
+    return json({ success:true, items, pagination:{page,limit,total,totalPages:Math.ceil(total/limit)} },200,headers);
+  }
+  return json({ success:false,error:"API_NOT_MIGRATED",path },501,headers);
+}
+
 const ACTIVE_WEBSITE_ORDER_STATUSES = ["pending", "confirmed", "shipping"];
 const numberOf = (value) => {
   const parsed = Number(value);
@@ -1062,6 +1126,14 @@ export default {
 
       if (path === "/api/inventory" || path.startsWith("/api/inventory/") || path === "/api/inventory-batch" || path.startsWith("/api/inventory-batch/") || path === "/api/inventory-history") {
         if (request.method === "GET") return await handleInventoryRead(request, env, db, headers, url);
+      }
+
+
+      if (path === "/api/categorys" || path.startsWith("/api/categorys/")) {
+        if (request.method === "GET") return await handleCategoryRead(request, db, headers, url);
+      }
+      if (path === "/api/admin/cost-management" || path.startsWith("/api/admin/cost-management/")) {
+        if (request.method === "GET") return await handleCostRead(request, env, db, headers, url);
       }
 
       if (path === "/api/customers" || path.startsWith("/api/customers/")) {
