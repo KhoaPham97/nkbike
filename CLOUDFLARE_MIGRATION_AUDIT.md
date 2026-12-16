@@ -8,7 +8,7 @@ This file is the source-of-truth checklist for replacing the Express/Render API 
 - `NOT STARTED` means Express is still the only implementation.
 - A route returning HTTP 200 is not sufficient evidence of parity.
 
-## Current Worker status
+## Current Worker status\n\nThe Wrangler service name is `nkbike-api-staging` so a new deployment will not target the owner-suspended `nkbike` service. This is a staging target only; do not switch production traffic until route parity and tests are complete.
 
 | Capability | Status | Notes |
 |---|---|---|
@@ -24,7 +24,7 @@ Routes mounted by `app.js` and the additional chat route mounted by `index.js`:
 
 | Express route mount | Required API parity | Status |
 |---|---|---|
-| `/api/signin`, `/api/signup`, `/api/signout` | Registration, login, logout, token revocation | IN PROGRESS |
+| `/api/signin`, `/api/signup`, `/api/signout` | Login, registration and token revocation are implemented in Worker; still require contract tests against production data and frontend | IN PROGRESS |
 | `/api` category routes | Category list/create/update/delete and public category behavior | NOT STARTED |
 | `/api/products`, `/api/product` | Public catalog, search, category, reviews, admin CRUD, top selling, rating updates | NOT STARTED |
 | user routes | User profile, account management, permissions | NOT STARTED |
