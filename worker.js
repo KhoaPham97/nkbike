@@ -341,14 +341,14 @@ async function handleSettings(request, env, db, headers, url) {
 
 async function handleCategories(request, env, db, headers, url) {
   const collection = db.collection("categories");
-  const path = url.pathname.replace(/\\/+$/, "") || "/";
+  const path = url.pathname.replace(/\/+$/, "") || "/";
 
   if (request.method === "GET" && path === "/api/categorys") {
     const categorys = await collection.find({}).sort({ name: 1 }).toArray();
     return json({ success: true, categorys, total: categorys.length }, 200, headers);
   }
 
-  const match = path.match(/^\\/api\\/categorys\\/([^/]+)$/);
+  const match = path.match(/^\/api\/categorys\/([^/]+)$/);
   if (request.method === "GET" && match) {
     if (!ObjectId.isValid(match[1])) {
       return json({ success: false, message: "ID danh mục không hợp lệ" }, 400, headers);
