@@ -2028,6 +2028,68 @@ async function handleProductMutations(request,env,db,headers,url) {
 }
 
 
+
+
+async function handleCart(request,env,db,headers,url) {
+  const path=pathname(url),match=path.match(/^\/api\/user\/([^/]+)\/(cart|move-cart-to-db|update-cart|remove|removeAll)$/);
+  if(!match)return json({success:false,error:"API_NOT_MIGRATED",path},501,headers);
+  const userId=match[1],action=match[2],authorization=request.headers.get("Authorization")||"";
+  if(!authorization.startsWith("Bearer ")||!env.JWT_SECRET)return json({success:false,message:"Unauthorized"},401,headers);
+  const token=authorization.slice(7).trim(),payload=await verifyJwt(token,env.JWT_SECRET);
+  if(!payload?.id||String(payload.id)!==userId)return json({success:false,message:"Không có quyền truy cập giỏ hàng này"},403,headers);
+  if(!ObjectId.isValid(userId))return json({success:false,message:"ID người dùng không hợp lệ"},400,headers);
+  const users=db.collection("users"),user=await users.findOne({_id:new ObjectId(userId),"tokens.token":token});
+  if(!user)return json({success:false,message:"Phiên đăng nhập không còn hợp lệ"},401,headers);
+  const cart=Array.isArray(user.cart)?user.cart:[];
+  const save=async next=>{await users.updateOne({_id:user._id,"tokens.token":token},{$set:{cart:next}});return next;};
+  if(request.method==="POST"&&(action==="cart"||action==="move-cart-to-db")) {
+    const body=await request.json().catch(()=>null);
+    if(action==="move-cart-to-db") {
+      if(!Array.isArray(body))return json({success:false,message:"Giỏ hàng phải là một mảng"},400,headers);
+      if(body.length>200)return json({success:false,message:"Giỏ hàng vượt quá 200 sản phẩm"},400,headers);
+      const normalized=[];
+      for(const item of body) {
+        if(!item||!ObjectId.isValid(String(item.productId||"")))return json({success:false,message:"Sản phẩm trong giỏ không hợp lệ"},400,headers);
+        const qty=Number(item.qty);
+        if(!Number.isInteger(qty)||qty<1||qty>999)return json({success:false,message:"Số lượng sản phẩm không hợp lệ"},400,headers);
+        const key=x=>String(x.productId)+"::"+String(x.size||"")+"::"+String(x.color||"");
+        const existing=normalized.find(x=>key(x)===key(item));
+        if(existing)existing.qty=Math.min(999,existing.qty+qty);
+        else normalized.push({...item,productId:String(item.productId),qty});
+      }
+      return new Response(JSON.stringify(await save(normalized)),{status:200,headers:new Headers(headers)});
+    }
+    const item=body?.item;
+    if(!item||!ObjectId.isValid(String(item.productId||"")))return json({success:false,message:"Sản phẩm không hợp lệ"},400,headers);
+    const qty=Number(item.qty);
+    if(!Number.isInteger(qty)||qty<1||qty>999)return json({success:false,message:"Số lượng sản phẩm không hợp lệ"},400,headers);
+    const index=cart.findIndex(x=>String(x.productId)===String(item.productId)&&String(x.size||"")===String(item.size||"")&&String(x.color||"")===String(item.color||""));
+    if(index>=0)cart[index].qty=Math.min(999,(Number(cart[index].qty)||0)+qty);
+    else cart.push({...item,productId:String(item.productId),qty});
+    return new Response(JSON.stringify(await save(cart)),{status:200,headers:new Headers(headers)});
+  }
+  if(request.method==="PATCH"&&action==="update-cart") {
+    const body=await request.json().catch(()=>null),qty=Number(body?.qty);
+    if(!body||!Number.isInteger(qty)||qty<1||qty>999)return json({success:false,message:"Số lượng không hợp lệ"},400,headers);
+    const index=cart.findIndex(x=>String(x.productId)===String(body.productId)&&String(x.size||"")===String(body.size||"")&&String(x.color||"")===String(body.color||""));
+    if(index<0)return json({success:false,message:"Product does not exist"},404,headers);
+    cart[index].qty=qty;
+    return new Response(JSON.stringify(await save(cart)),{status:200,headers:new Headers(headers)});
+  }
+  if(request.method==="PATCH"&&action==="remove") {
+    const body=await request.json().catch(()=>null);
+    const next=cart.filter(x=>!(String(x.productId)===String(body?.productId)&&String(x.size||"")===String(body?.size||"")&&String(x.color||"")===String(body?.color||"")));
+    if(next.length===cart.length)return json({success:false,message:"could not find the item to delete"},404,headers);
+    return new Response(JSON.stringify(await save(next)),{status:200,headers:new Headers(headers)});
+  }
+  if(request.method==="PATCH"&&action==="removeAll") {
+    await save([]);
+    return new Response(JSON.stringify("Successfully cleared cart"),{status:200,headers:new Headers(headers)});
+  }
+  return json({success:false,message:"Method not allowed"},405,headers);
+}
+
+
 async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
   if (cronExpression !== "17 20 * * *") {
     console.warn("[Worker Cron] No handler registered for cron:", cronExpression);
@@ -2160,6 +2222,11 @@ export default {
 
       if (path === "/api/tax/overview" || path.startsWith("/api/tax/")) return await handleTax(request, env, db, headers, url);
       if (path === "/api/stock-alerts" || path.startsWith("/api/stock-alerts/")) return await handleStockAlerts(request, env, db, headers, url);
+
+
+      if (/^\/api\/user\/[^/]+\/(cart|move-cart-to-db|update-cart|remove|removeAll)$/.test(path)) {
+        return await handleCart(request, env, db, headers, url);
+      }
 
       if ((path === "/api/users" || path.startsWith("/api/user/")) && request.method === "GET") {
         return await handleUsers(request, env, db, headers, url);
