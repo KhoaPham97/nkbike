@@ -1348,6 +1348,143 @@ async function handleAnalytics(request,env,db,headers,url) {
 }
 
 
+
+
+function outcomeClean(value) { return String(value??"").trim(); }
+function outcomeQty(value) { return Math.max(0,Number(value)||0); }
+function outcomeRate(n,d) { return d?Number((n/d*100).toFixed(2)):0; }
+function outcomeCancelled(status="") { return /CANCEL|HỦY|HUY/i.test(outcomeClean(status).toUpperCase()); }
+function outcomeDelivered(status="") { return ["COMPLETED","DELIVERED","SUCCESS","SUCCESSFUL"].includes(outcomeClean(status).toUpperCase()); }
+function outcomeActiveReturn(record={}) {
+  const terminal=["CANCELLED","CANCEL","REJECTED","REQUEST_CANCELLED","CANCELLED_BY_BUYER"];
+  const statuses=[record.status,record.shopeeReturnStatus,record.shopeeStatus].map(v=>outcomeClean(v).toUpperCase()).filter(Boolean);
+  return record.returnType==="CUSTOMER_RETURN"&&!statuses.some(s=>terminal.includes(s));
+}
+function outcomeProvince(order={}) {
+  const raw=order.rawData||{},recipient=raw.recipient_address||raw.recipientAddress||{};
+  return outcomeClean(order.recipientProvince||recipient.state||recipient.province||recipient.province_name)||"Không xác định";
+}
+function outcomeProductKey(item={}) {
+  return outcomeClean(item.productId||item.itemId||item.variationSku||item.itemSku||item.itemName||"unknown")+"::"+outcomeClean(item.modelId||item.variationSku||item.itemSku||"");
+}
+function outcomeMatchesItem(orderItem={},returnItem={}) {
+  const itemIdMatches=outcomeClean(orderItem.itemId)&&outcomeClean(orderItem.itemId)===outcomeClean(returnItem.itemId);
+  const modelMatches=!outcomeClean(orderItem.modelId)||outcomeClean(orderItem.modelId)===outcomeClean(returnItem.modelId);
+  const skuA=outcomeClean(orderItem.variationSku||orderItem.itemSku),skuB=outcomeClean(returnItem.variationSku||returnItem.itemSku);
+  return (itemIdMatches&&modelMatches)||(skuA&&skuA===skuB);
+}
+async function handleOrderOutcome(request,env,db,headers,url) {
+  const auth=await requireAdmin(request,env,db.collection("users"));
+  if(auth.error) return auth.error;
+  const path=pathname(url),shopId=outcomeClean(url.searchParams.get("shopId")||url.searchParams.get("shop_id"));
+  if(!shopId) return json({success:false,message:"Vui lòng chọn shop Shopee."},400,headers);
+  const fromRaw=url.searchParams.get("fromDate"),toRaw=url.searchParams.get("toDate");
+  const start=fromRaw?new Date(fromRaw):new Date(new Date().getFullYear(),0,1);
+  const end=toRaw?new Date(new Date(toRaw).setHours(23,59,59,999)):new Date();
+  if(Number.isNaN(start.getTime())||Number.isNaN(end.getTime())||start>end) return json({success:false,message:"Khoảng ngày không hợp lệ."},400,headers);
+  const ordersCollection=db.collection("shopeeorders"),returnsCollection=db.collection("shopeereturns");
+  const itemDetails=path.endsWith("/products/orders");
+  if(!itemDetails) {
+    const orders=await ordersCollection.find({shopId,createTime:{$gte:start,$lte:end}}).project({shopId:1,orderSn:1,orderStatus:1,buyerUserId:1,buyerUsername:1,recipientProvince:1,items:1,createTime:1,rawData:1}).toArray();
+    const orderSns=orders.map(o=>outcomeClean(o.orderSn)).filter(Boolean);
+    const allReturns=orderSns.length?await returnsCollection.find({shopId,orderSn:{$in:orderSns},returnType:{$in:["CUSTOMER_RETURN","DELIVERY_FAILED"]}}).project({shopId:1,orderSn:1,returnSn:1,returnType:1,status:1,shopeeReturnStatus:1,shopeeStatus:1,warehouseStatus:1,isInspected:1,isReceived:1,buyerUsername:1,items:1,requestedShopeeQty:1,totalRequestedQty:1,totalReceivedQty:1,createTime:1,updateTime:1}).toArray():[];
+    const activeReturns=allReturns.filter(r=>r.returnType==="CUSTOMER_RETURN"&&outcomeActiveReturn(r));
+    const failedReturns=allReturns.filter(r=>r.returnType==="DELIVERY_FAILED");
+    const deliveryFailedQty=failedReturns.reduce((sum,r)=>sum+(r.items||[]).reduce((s,i)=>s+outcomeQty(i.requestedQty||i.requestedShopeeQty),0),0);
+    const failedOrderSns=new Set(failedReturns.map(r=>outcomeClean(r.orderSn)).filter(Boolean));
+    const failedPackageSns=new Set(failedReturns.map(r=>outcomeClean(r.returnSn)).filter(Boolean));
+    const pendingInspection=activeReturns.filter(r=>(r.status==="RECEIVED"||r.warehouseStatus==="received"||r.isReceived===true)&&r.isInspected!==true&&(r.items||[]).every(i=>outcomeQty(i.receivedQty)===0));
+    const returnsByOrder=new Map();
+    for(const r of activeReturns){const key=outcomeClean(r.orderSn);if(!returnsByOrder.has(key))returnsByOrder.set(key,[]);returnsByOrder.get(key).push(r);}
+    const byProvince=new Map(),byProduct=new Map(),byBuyer=new Map();
+    let cancelledOrders=0,returnedOrders=0,successfulOrders=0,deliveredSuccessfullyQty=0,cancelledQty=0,orderedQty=0,returnedRequestedQty=0,returnedReceivedQty=0;
+    for(const order of orders) {
+      const sn=outcomeClean(order.orderSn),cancelled=outcomeCancelled(order.orderStatus),delivered=!cancelled&&outcomeDelivered(order.orderStatus),orderReturns=returnsByOrder.get(sn)||[],returned=orderReturns.length>0;
+      if(cancelled)cancelledOrders++;if(returned)returnedOrders++;if(delivered)successfulOrders++;
+      const province=outcomeProvince(order),provinceRow=byProvince.get(province)||{province,totalOrders:0,cancelledOrders:0,returnedOrders:0,successfulOrders:0,cancelledQty:0,returnedRequestedQty:0,returnedReceivedQty:0,deliveredSuccessfullyQty:0};
+      provinceRow.totalOrders++;if(cancelled)provinceRow.cancelledOrders++;if(returned)provinceRow.returnedOrders++;if(delivered)provinceRow.successfulOrders++;
+      const raw=order.rawData||{},buyerKey=outcomeClean(order.buyerUserId||order.buyerUsername||raw.buyer_user_id||raw.buyer_username||"unknown");
+      const buyerRow=byBuyer.get(buyerKey)||{key:buyerKey,buyerUserId:outcomeClean(order.buyerUserId||raw.buyer_user_id),buyerUsername:outcomeClean(order.buyerUsername||raw.buyer_username)||"Không xác định",totalOrders:0,cancelledOrders:0,returnedOrders:0};
+      buyerRow.totalOrders++;if(cancelled)buyerRow.cancelledOrders++;if(returned)buyerRow.returnedOrders++;byBuyer.set(buyerKey,buyerRow);
+      for(const item of order.items||[]) {
+        const ordered=outcomeQty(item.quantity);orderedQty+=ordered;const key=outcomeProductKey(item);
+        const row=byProduct.get(key)||{key,productId:item.productId||null,itemId:outcomeClean(item.itemId),modelId:outcomeClean(item.modelId),itemSku:outcomeClean(item.variationSku||item.itemSku),productName:outcomeClean(item.itemName)||"Sản phẩm chưa có tên",modelName:outcomeClean(item.modelName),orderedQty:0,cancelledQty:0,successfulQty:0,returnedRequestedQty:0,returnedReceivedQty:0,cancelledOrderCount:0,returnedOrderCount:0};
+        row.orderedQty+=ordered;
+        if(delivered){row.successfulQty+=ordered;deliveredSuccessfullyQty+=ordered;provinceRow.deliveredSuccessfullyQty+=ordered;}
+        if(cancelled){row.cancelledQty+=ordered;row.cancelledOrderCount++;cancelledQty+=ordered;}
+        let requested=0,received=0;
+        for(const record of orderReturns)for(const ri of record.items||[])if(outcomeMatchesItem(item,ri)){requested+=outcomeQty(ri.requestedQty||ri.requestedShopeeQty);received+=outcomeQty(ri.receivedQty);}
+        received=Math.max(received,outcomeQty(item.returnedQty));requested=Math.max(requested,received);requested=Math.min(ordered,requested);received=Math.min(requested,received);
+        if(requested>0){row.returnedRequestedQty+=requested;row.returnedOrderCount++;returnedRequestedQty+=requested;}
+        row.returnedReceivedQty+=received;returnedReceivedQty+=received;byProduct.set(key,row);
+        if(cancelled)provinceRow.cancelledQty+=ordered;
+        provinceRow.returnedRequestedQty+=requested;provinceRow.returnedReceivedQty+=received;
+      }
+      byProvince.set(province,provinceRow);
+    }
+    const orderBySn=new Map(orders.map(o=>[outcomeClean(o.orderSn),o])),provinceFailedOrders=new Map();
+    for(const record of failedReturns) {
+      const order=orderBySn.get(outcomeClean(record.orderSn)),province=order?outcomeProvince(order):"Không xác định";
+      const row=byProvince.get(province)||{province,totalOrders:0,cancelledOrders:0,returnedOrders:0,cancelledQty:0,returnedRequestedQty:0,returnedReceivedQty:0};
+      row.deliveryFailedCases=(row.deliveryFailedCases||0)+1;
+      row.deliveryFailedQty=(row.deliveryFailedQty||0)+(record.items||[]).reduce((s,i)=>s+outcomeQty(i.requestedQty||i.requestedShopeeQty),0);
+      const set=provinceFailedOrders.get(province)||new Set();if(outcomeClean(record.orderSn))set.add(outcomeClean(record.orderSn));provinceFailedOrders.set(province,set);byProvince.set(province,row);
+      for(const failedItem of record.items||[]) {
+        const productRow=[...byProduct.values()].find(candidate=>outcomeClean(candidate.itemId)===outcomeClean(failedItem.itemId)&&(!outcomeClean(failedItem.modelId)||outcomeClean(candidate.modelId)===outcomeClean(failedItem.modelId)));
+        if(productRow)productRow.deliveryFailedQty=(productRow.deliveryFailedQty||0)+outcomeQty(failedItem.requestedQty||failedItem.requestedShopeeQty);
+      }
+    }
+    const products=[...byProduct.values()].map(row=>({...row,successfulQty:outcomeQty(row.successfulQty),netSoldQty:Math.max(0,row.orderedQty-row.cancelledQty),returnRate:outcomeRate(row.returnedRequestedQty,Math.max(0,row.orderedQty-row.cancelledQty)),deliveryFailedQty:outcomeQty(row.deliveryFailedQty)})).sort((a,b)=>b.cancelledQty+b.returnedRequestedQty-(a.cancelledQty+a.returnedRequestedQty));
+    const provinces=[...byProvince.values()].map(row=>({...row,cancellationRate:outcomeRate(row.cancelledOrders,row.totalOrders),returnRate:outcomeRate(row.returnedOrders,row.totalOrders),deliveryFailedCases:outcomeQty(row.deliveryFailedCases),deliveryFailedOrders:outcomeQty(provinceFailedOrders.get(row.province)?.size),deliveryFailedQty:outcomeQty(row.deliveryFailedQty),successfulOrders:outcomeQty(row.successfulOrders),deliveredSuccessfullyQty:outcomeQty(row.deliveredSuccessfullyQty),outcomeRate:outcomeRate(row.cancelledOrders+row.returnedOrders,row.totalOrders)})).sort((a,b)=>(b.cancelledOrders+b.returnedOrders)-(a.cancelledOrders+a.returnedOrders));
+    const buyers=[...byBuyer.values()].map(row=>({...row,cancellationRate:outcomeRate(row.cancelledOrders,row.totalOrders),returnRate:outcomeRate(row.returnedOrders,row.totalOrders)})).sort((a,b)=>(b.cancelledOrders+b.returnedOrders)-(a.cancelledOrders+a.returnedOrders));
+    const audit=activeReturns.reduce((acc,r)=>{const status=outcomeClean(r.status||r.shopeeReturnStatus||r.shopeeStatus)||"UNKNOWN";acc[status]=(acc[status]||0)+1;return acc;},{});
+    return json({success:true,data:{totals:{totalOrders:orders.length,cancelledOrders,returnedOrders,successfulOrders,orderedQty,cancelledQty,deliveredSuccessfullyQty,netSoldQty:Math.max(0,orderedQty-cancelledQty),returnedRequestedQty,returnedReceivedQty,returnCases:activeReturns.length,cancelledCases:cancelledOrders,deliveryFailedCases:failedReturns.length,deliveryFailedOrders:failedOrderSns.size,deliveryFailedPackages:failedPackageSns.size,deliveryFailedQty,receivedPendingInspectionCases:pendingInspection.length},cancellationRate:outcomeRate(cancelledOrders,orders.length),returnRate:outcomeRate(returnedOrders,orders.length),provinceStats:provinces,buyerStats:buyers,productStats:products,receivedPendingInspectionDetails:pendingInspection.map(r=>({returnSn:r.returnSn,orderSn:r.orderSn,status:r.status,shopeeReturnStatus:r.shopeeReturnStatus,requestedQty:(r.items||[]).reduce((s,i)=>s+outcomeQty(i.requestedQty),0)})),returnStatusAudit:audit,period:{fromDate:start,toDate:end},shopId}},200,headers);
+  }
+  const itemId=outcomeClean(url.searchParams.get("itemId")),modelId=outcomeClean(url.searchParams.get("modelId")),productId=outcomeClean(url.searchParams.get("productId")),sku=outcomeClean(url.searchParams.get("itemSku"));
+  if(!itemId&&!productId&&!sku)return json({success:false,message:"Thiếu định danh sản phẩm."},400,headers);
+  const itemMatch={};if(itemId)itemMatch.itemId=itemId;if(modelId)itemMatch.modelId=modelId;if(productId)itemMatch.productId=productId;if(sku)itemMatch.$or=[{variationSku:sku},{itemSku:sku}];
+  const orderQuery={shopId,createTime:{$gte:start,$lte:end},items:{$elemMatch:itemMatch}};
+  const keyword=outcomeClean(url.searchParams.get("keyword"));if(keyword)orderQuery.orderSn={$regex:workerEscapeRegex(keyword),$options:"i"};
+  const orders=await ordersCollection.find(orderQuery).project({shopId:1,orderSn:1,orderStatus:1,createTime:1,items:1}).sort({createTime:-1}).toArray();
+  const orderSns=orders.map(o=>outcomeClean(o.orderSn)).filter(Boolean);
+  const records=orderSns.length?await returnsCollection.find({shopId,orderSn:{$in:orderSns},returnType:{$in:["CUSTOMER_RETURN","DELIVERY_FAILED"]}}).project({orderSn:1,returnSn:1,returnType:1,status:1,shopeeReturnStatus:1,shopeeStatus:1,refundAmount:1,items:1}).toArray():[];
+  const recordsByOrder=new Map();for(const r of records){const key=outcomeClean(r.orderSn);if(!recordsByOrder.has(key))recordsByOrder.set(key,[]);recordsByOrder.get(key).push(r);}
+  const terminal=["CANCELLED","CANCEL","REJECTED","REQUEST_CANCELLED","CANCELLED_BY_BUYER"],rows=[];
+  for(const order of orders) {
+    const matchingItems=(order.items||[]).filter(item=>(!itemId||outcomeClean(item.itemId)===itemId)&&(!modelId||outcomeClean(item.modelId)===modelId)&&(!productId||outcomeClean(item.productId)===productId)&&(!sku||outcomeClean(item.variationSku||item.itemSku)===sku));
+    for(const item of matchingItems) {
+      const orderRecords=recordsByOrder.get(outcomeClean(order.orderSn))||[];
+      const customerReturns=orderRecords.filter(r=>r.returnType==="CUSTOMER_RETURN"&&![r.status,r.shopeeReturnStatus,r.shopeeStatus].map(v=>outcomeClean(v).toUpperCase()).some(s=>terminal.includes(s)));
+      const deliveryFailures=orderRecords.filter(r=>r.returnType==="DELIVERY_FAILED");
+      const matchingReturnItems=customerReturns.flatMap(r=>(r.items||[]).filter(ri=>outcomeMatchesItem(item,ri)).map(ri=>({record:r,item:ri})));
+      const matchingFailedItems=deliveryFailures.flatMap(r=>(r.items||[]).filter(fi=>outcomeMatchesItem(item,fi)).map(fi=>({record:r,item:fi})));
+      const ordered=outcomeQty(item.quantity),receivedRaw=Math.max(outcomeQty(item.returnedQty),matchingReturnItems.reduce((s,e)=>s+outcomeQty(e.item.receivedQty),0));
+      const requestedRaw=Math.max(receivedRaw,matchingReturnItems.reduce((s,e)=>s+outcomeQty(e.item.requestedQty||e.item.requestedShopeeQty),0));
+      const returnedRequestedQty=Math.min(ordered,requestedRaw),returnedReceivedQty=Math.min(returnedRequestedQty,receivedRaw);
+      const deliveryFailedQty=Math.min(ordered,matchingFailedItems.reduce((s,e)=>s+outcomeQty(e.item.requestedQty||e.item.requestedShopeeQty),0));
+      const refundAmount=customerReturns.reduce((s,r)=>s+outcomeQty(r.refundAmount),0),cancelled=outcomeCancelled(order.orderStatus);
+      const status=cancelled?"CANCELLED":returnedRequestedQty>0?(refundAmount>0?"REFUNDED":"RETURNED"):deliveryFailedQty>0?"DELIVERY_FAILED":outcomeClean(order.orderStatus).toUpperCase()||"UNKNOWN";
+      const requestedRecords=[...new Map(matchingReturnItems.map(e=>[e.record.returnSn,e.record])).values()];
+      rows.push({orderSn:outcomeClean(order.orderSn),createTime:order.createTime,orderStatus:outcomeClean(order.orderStatus),productName:outcomeClean(item.itemName)||"Sản phẩm chưa có tên",modelName:outcomeClean(item.modelName),itemSku:outcomeClean(item.variationSku||item.itemSku),quantity:ordered,unitPrice:outcomeQty(item.unitPrice),totalPrice:outcomeQty(item.totalPrice||item.unitPrice*ordered),cancelledQty:cancelled?ordered:0,returnedRequestedQty,returnedReceivedQty,deliveryFailedQty,refundAmount,returnSns:requestedRecords.map(r=>r.returnSn).filter(Boolean),returnStatus:requestedRecords.map(r=>outcomeClean(r.shopeeReturnStatus||r.status)).filter(Boolean).join(", "),status});
+    }
+  }
+  const filterStatus=outcomeClean(url.searchParams.get("status")).toUpperCase();
+  const filtered=rows.filter(row=>{
+    if(filterStatus==="COMPLETED")return outcomeDelivered(row.orderStatus);
+    if(filterStatus==="CANCELLED")return row.cancelledQty>0;
+    if(filterStatus==="RETURNED")return row.returnedRequestedQty>0;
+    if(filterStatus==="RETURN_RECEIVED")return row.returnedReceivedQty>0;
+    if(filterStatus==="REFUNDED")return row.returnedRequestedQty>0&&row.refundAmount>0;
+    if(filterStatus==="DELIVERY_FAILED")return row.deliveryFailedQty>0;
+    return true;
+  });
+  const page=Math.max(1,Number(url.searchParams.get("page"))||1),limit=Math.min(100,Math.max(1,Number(url.searchParams.get("limit"))||20)),total=filtered.length;
+  const pageRows=filtered.slice((page-1)*limit,page*limit);
+  const totals={quantity:filtered.reduce((s,r)=>s+r.quantity,0),cancelledQty:filtered.reduce((s,r)=>s+r.cancelledQty,0),returnedRequestedQty:filtered.reduce((s,r)=>s+r.returnedRequestedQty,0),returnedReceivedQty:filtered.reduce((s,r)=>s+r.returnedReceivedQty,0),deliveryFailedQty:filtered.reduce((s,r)=>s+r.deliveryFailedQty,0),refundAmount:filtered.reduce((s,r)=>s+r.refundAmount,0)};
+  return json({success:true,data:pageRows,pagination:{page,limit,total,totalPages:Math.ceil(total/limit)},totals},200,headers);
+}
+
+
 async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
   if (cronExpression !== "17 20 * * *") {
     console.warn("[Worker Cron] No handler registered for cron:", cronExpression);
@@ -1446,6 +1583,10 @@ export default {
       }
       if (path === "/api/vehicles" || path.startsWith("/api/vehicles/")) {
         return await handleVehicleRead(request, env, db, headers, url);
+      }
+
+      if (path === "/api/admin/order-outcomes" || path.startsWith("/api/admin/order-outcomes/")) {
+        if (request.method === "GET") return await handleOrderOutcome(request, env, db, headers, url);
       }
 
       if (path === "/api/admin/sku" || path.startsWith("/api/admin/sku/")) {
