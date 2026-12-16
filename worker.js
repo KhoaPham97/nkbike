@@ -1521,7 +1521,7 @@ async function workerReserveOrderStock({order,db,session}) {
   if(remaining>0)throw new Error('Các lô của "'+product.title+'" - '+(variant?.name||"Mặc định")+" không đủ hàng khả dụng để giữ. Còn thiếu "+remaining+".");
   item.reservedBatchAllocations=allocations;
   const filter={_id:product._id};if(product.updated_at===undefined)filter.updated_at={$exists:false};else filter.updated_at=product.updated_at;
-  const variants=Array.isArray(product.variants)?product.variants.map(v=>variant&&String(v.variantCode||"").trim()===String(variant.variantCode||"").trim()?{...v,reservedQty:workerOrderNumber(v.reservedQty)+qty}:v):[];
+  const variants=Array.isArray(product.variants)?product.variants.map(v=>variant&&(variant.variantCode?String(v.variantCode||"").trim()===String(variant.variantCode).trim():String(v.name||"").trim()===String(variant.name||"").trim())?{...v,reservedQty:workerOrderNumber(v.reservedQty)+qty}:v):[];
   const set={reservedQty:workerOrderNumber(product.reservedQty)+qty,updated_at:new Date()};if(variant)set.variants=variants;
   const changed=await products.updateOne(filter,{$set:set},{session});if(changed.modifiedCount!==1)throw new Error('Tồn kho sản phẩm "'+product.title+'" vừa thay đổi. Vui lòng thử lại.');
   product.reservedQty=set.reservedQty;product.updated_at=set.updated_at;if(variant)product.variants=variants;totalReserved+=qty;
