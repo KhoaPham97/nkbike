@@ -42,7 +42,7 @@ export default {
 
     // Preserve the complete path (/api/...), query string, method, headers,
     // cookies, authorization and streaming request body.
-    origin.pathname = `${origin.pathname.replace(/\\/$/, "")}${incoming.pathname}`;
+    origin.pathname = `${(origin.pathname.endsWith("/") ? origin.pathname.slice(0, -1) : origin.pathname)}${incoming.pathname}`;
     origin.search = incoming.search;
 
     try {
