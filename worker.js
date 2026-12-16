@@ -862,7 +862,11 @@ async function handleVehicleRead(request, env, db, headers, url) {
     const body = await request.json().catch(()=>null);
     if (!body || !String(body.name||"").trim()) return json({success:false,message:"Tên xe là bắt buộc"},400,headers);
     if (!["1","2","3"].includes(String(body.type))) return json({success:false,message:"Loại xe không hợp lệ"},400,headers);
-    const now=new Date(), vehicle={name:String(body.name).trim(),brand:String(body.brand||"").trim(),type:String(body.type),image:String(body.image||""),description:String(body.description||""),isVisible:body.isVisible!==false,created_at:now,updated_at:now};
+    const cleanName=String(body.name).trim(), cleanBrand=String(body.brand||"").trim(), cleanType=String(body.type);
+    const duplicateFilter={name:{$regex:"^"+workerEscapeRegex(cleanName)+"$",$options:"i"},brand:cleanBrand,type:cleanType};
+    const duplicate=await vehicles.findOne(duplicateFilter);
+    if(duplicate) return json({success:false,message:"Xe này đã tồn tại",vehicle:duplicate},409,headers);
+    const now=new Date(), vehicle={name:cleanName,brand:cleanBrand,type:cleanType,image:String(body.image||"").trim(),description:String(body.description||""),isVisible:body.isVisible!==false,created_at:now,updated_at:now};
     const inserted=await vehicles.insertOne(vehicle);
     return json({success:true,vehicle:{...vehicle,_id:inserted.insertedId}},201,headers);
   }
@@ -875,13 +879,26 @@ async function handleVehicleRead(request, env, db, headers, url) {
     for(const key of ["name","brand","image","description"]) if(body[key]!==undefined) update[key]=String(body[key]||"").trim();
     if(body.type!==undefined) { if(!["1","2","3"].includes(String(body.type))) return json({success:false,message:"Loại xe không hợp lệ"},400,headers); update.type=String(body.type); }
     if(body.isVisible!==undefined) update.isVisible=Boolean(body.isVisible);
+    if(update.name!==undefined&&!update.name) return json({success:false,message:"Tên xe không được để trống"},400,headers);
+    const current=await vehicles.findOne({_id:new ObjectId(detailMatch[1])});
+    if(!current) return json({success:false,message:"Không tìm thấy xe"},404,headers);
+    const nextName=update.name!==undefined?update.name:current.name;
+    const nextBrand=update.brand!==undefined?update.brand:current.brand;
+    const nextType=update.type!==undefined?update.type:current.type;
+    const duplicate=await vehicles.findOne({_id:{$ne:current._id},name:{$regex:"^"+workerEscapeRegex(nextName)+"$",$options:"i"},brand:nextBrand,type:nextType});
+    if(duplicate) return json({success:false,message:"Xe này đã tồn tại",vehicle:duplicate},409,headers);
     const vehicle=await vehicles.findOneAndUpdate({_id:new ObjectId(detailMatch[1])},{$set:update},{returnDocument:"after"});
     if(!vehicle) return json({success:false,message:"Không tìm thấy xe"},404,headers);
     return json({success:true,vehicle},200,headers);
   }
   if (detailMatch && request.method === "DELETE") {
     if (!ObjectId.isValid(detailMatch[1])) return json({success:false,message:"ID xe không hợp lệ"},400,headers);
-    const result=await vehicles.deleteOne({_id:new ObjectId(detailMatch[1])});
+    const vehicleId=new ObjectId(detailMatch[1]);
+    const current=await vehicles.findOne({_id:vehicleId});
+    if(!current) return json({success:false,message:"Không tìm thấy xe"},404,headers);
+    const productCount=await db.collection("products").countDocuments({compatibleVehicles:detailMatch[1]});
+    if(productCount>0) return json({success:false,message:"Không thể xóa xe vì đang có sản phẩm liên kết",productCount},409,headers);
+    const result=await vehicles.deleteOne({_id:vehicleId});
     if(!result.deletedCount) return json({success:false,message:"Không tìm thấy xe"},404,headers);
     return json({success:true,message:"Xóa xe thành công"},200,headers);
   }
