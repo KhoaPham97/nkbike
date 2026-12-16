@@ -556,6 +556,16 @@ async function handleProductList(request, env, db, headers, url) {
 async function handleProducts(request, env, db, headers, url) {
   const path = url.pathname.replace(/\/+$/, "") || "/";
   if (path === "/api/products" && request.method === "GET") return handleProductList(request, env, db, headers, url);
+  if (path === "/api/products/search" && request.method === "GET") {
+    const search = String(url.searchParams.get("q") || "").trim().slice(0, 120);
+    const authorization = request.headers.get("Authorization") || "";
+    let payload = null;
+    if (authorization.startsWith("Bearer ") && env.JWT_SECRET) payload = await verifyJwt(authorization.slice(7).trim(), env.JWT_SECRET);
+    const filter = { title: { $regex: escapeRegex(search), $options: "i" } };
+    if (payload?.role !== "admin") filter.isVisible = { $ne: false };
+    const products = await db.collection("products").find(filter).toArray();
+    return json({ products }, 200, headers);
+  }
   if (path === "/api/products/top-selling" && request.method === "GET") {
     const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 30));
     const rows = await db.collection("products").find({ soldQty: { $gt: 0 } }).sort({ soldQty: -1, updated_at: -1 }).limit(limit).toArray();
