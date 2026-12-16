@@ -338,6 +338,86 @@ async function handleSettings(request, env, db, headers, url) {
   return json({ success: false, message: "Method not allowed" }, 405, headers);
 }
 
+
+async function handleCategories(request, env, db, headers, url) {
+  const collection = db.collection("categories");
+  const path = url.pathname.replace(/\\/+$/, "") || "/";
+
+  if (request.method === "GET" && path === "/api/categorys") {
+    const categorys = await collection.find({}).sort({ name: 1 }).toArray();
+    return json({ success: true, categorys, total: categorys.length }, 200, headers);
+  }
+
+  const match = path.match(/^\\/api\\/categorys\\/([^/]+)$/);
+  if (request.method === "GET" && match) {
+    if (!ObjectId.isValid(match[1])) {
+      return json({ success: false, message: "ID danh mục không hợp lệ" }, 400, headers);
+    }
+    const category = await collection.findOne({ _id: new ObjectId(match[1]) });
+    if (!category) return json({ success: false, message: "Không tìm thấy danh mục" }, 404, headers);
+    return json({ success: true, category }, 200, headers);
+  }
+
+  // Category mutations are admin-only on the standalone Worker.
+  const auth = await requireAdmin(request, env, db.collection("users"));
+  if (auth.error) return auth.error;
+
+  if (request.method === "POST" && path === "/api/categorys") {
+    const body = await request.json().catch(() => null);
+    if (!body) return json({ success: false, message: "Dữ liệu danh mục không hợp lệ" }, 400, headers);
+    if (!String(body.name || "").trim()) {
+      return json({ success: false, message: "Tên danh mục không được để trống" }, 400, headers);
+    }
+    const now = new Date();
+    const category = {
+      name: String(body.name).trim(),
+      type: body.type !== undefined && body.type !== null ? String(body.type) : "",
+      description: body.description || "",
+      image: body.image || "",
+      created_at: now,
+      updated_at: now,
+    };
+    const inserted = await collection.insertOne(category);
+    return json({
+      success: true,
+      message: "Thêm danh mục thành công",
+      category: { ...category, _id: inserted.insertedId },
+    }, 201, headers);
+  }
+
+  if (match && request.method === "PATCH") {
+    if (!ObjectId.isValid(match[1])) return json({ success: false, message: "ID danh mục không hợp lệ" }, 400, headers);
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return json({ success: false, message: "Dữ liệu cập nhật không hợp lệ" }, 400, headers);
+    }
+    const update = { updated_at: new Date() };
+    if (body.name !== undefined) {
+      if (!String(body.name).trim()) return json({ success: false, message: "Tên danh mục không được để trống" }, 400, headers);
+      update.name = String(body.name).trim();
+    }
+    if (body.type !== undefined) update.type = String(body.type);
+    if (body.description !== undefined) update.description = body.description;
+    if (body.image !== undefined) update.image = body.image;
+    const result = await collection.findOneAndUpdate(
+      { _id: new ObjectId(match[1]) },
+      { $set: update },
+      { returnDocument: "after" },
+    );
+    if (!result) return json({ success: false, message: "Không tìm thấy danh mục" }, 404, headers);
+    return json({ success: true, message: "Cập nhật danh mục thành công", category: result }, 200, headers);
+  }
+
+  if (match && request.method === "DELETE") {
+    if (!ObjectId.isValid(match[1])) return json({ success: false, message: "ID danh mục không hợp lệ" }, 400, headers);
+    const result = await collection.findOneAndDelete({ _id: new ObjectId(match[1]) });
+    if (!result) return json({ success: false, message: "Không tìm thấy danh mục" }, 404, headers);
+    return json({ success: true, message: "Xóa danh mục thành công" }, 200, headers);
+  }
+
+  return json({ success: false, message: "Method not allowed" }, 405, headers);
+}
+
 export default {
   async fetch(request, env) {
     const headers = corsHeaders(request);
@@ -385,6 +465,12 @@ export default {
 
       if (path === "/api/signout" && request.method === "POST") {
         return await handleSignOut(request, env, db, headers);
+      }
+
+      if (path === "/api/categorys" || path.startsWith("/api/categorys/")) {
+        if (["GET", "POST", "PATCH", "DELETE"].includes(request.method)) {
+          return await handleCategories(request, env, db, headers, url);
+        }
       }
 
       if (path === "/api/settings" || path === "/api/settings/reset") {
