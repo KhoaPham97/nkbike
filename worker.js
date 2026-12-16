@@ -1492,9 +1492,15 @@ function workerOrderVariant(product,variantName,variantCode) {
  return found[0]||null;
 }
 async function workerGenerateOrderCode(db,session) {
- const now=new Date(),prefix="DH"+now.getFullYear()+String(now.getMonth()+1).padStart(2,"0")+String(now.getDate()).padStart(2,"0");
- const counter=await db.collection("system_counters").findOneAndUpdate({_id:"order:"+prefix},{$inc:{seq:1},$setOnInsert:{createdAt:now}},{upsert:true,returnDocument:"after",session});
- return prefix+"-"+String(Number(counter?.seq||counter?.value?.seq||1)).padStart(4,"0");
+ const now=new Date(),prefix="DH"+now.getFullYear()+String(now.getMonth()+1).padStart(2,"0")+String(now.getDate()).padStart(2,"0"),counterId="order:"+prefix;
+ const last=await db.collection("orders").findOne({code:{$regex:"^"+prefix+"-"}},{projection:{code:1},sort:{code:-1},session});
+ const lastSeq=Number(String(last?.code||"").split("-")[1])||0;
+ const counters=db.collection("system_counters");
+ await counters.updateOne({_id:counterId},{$max:{seq:lastSeq},$setOnInsert:{createdAt:now}},{upsert:true,session});
+ const counter=await counters.findOneAndUpdate({_id:counterId},{$inc:{seq:1}},{returnDocument:"after",session});
+ const seq=Number(counter?.seq||counter?.value?.seq||0);
+ if(!seq)throw new Error("Không thể tạo mã đơn hàng.");
+ return prefix+"-"+String(seq).padStart(4,"0");
 }
 async function workerReserveOrderStock({order,db,session}) {
  const products=db.collection("products"),batches=db.collection("inventorybatches"),cache=new Map();let totalReserved=0;
