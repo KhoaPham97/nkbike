@@ -1214,6 +1214,140 @@ async function reconcileWorkerInventoryReservations(db) {
   }
 }
 
+
+
+async function handleSkuManagement(request, env, db, headers, url) {
+  const auth = await requireAdmin(request, env, db.collection("users"));
+  if (auth.error) return auth.error;
+  const products = await db.collection("products").find({variants:{$exists:true,$ne:[]}},{
+    projection:{title:1,name:1,code:1,type:1,categoryId:1,variants:1}
+  }).toArray();
+  const rows=[];
+  for (const product of products) {
+    (product.variants||[]).forEach((variant,index)=>{
+      rows.push({
+        id:String(product._id)+"_"+String(variant._id||index),
+        productId:String(product._id),
+        productName:product.title||product.name||"Chưa có tên",
+        productCode:product.code||"",
+        type:String(product.type||""),
+        variantName:variant.name||variant.variantName||variant.title||variant.value||("Biến thể "+(index+1)),
+        variantCode:String(variant.variantCode||"").trim(),
+        sku:String(variant.sku||"").trim()
+      });
+    });
+  }
+  const skuCounts=new Map(), codeCounts=new Map();
+  for(const row of rows) {
+    if(row.sku) skuCounts.set(row.sku,(skuCounts.get(row.sku)||0)+1);
+    if(row.variantCode) codeCounts.set(row.variantCode,(codeCounts.get(row.variantCode)||0)+1);
+  }
+  for(const row of rows) {
+    row.missing=!row.sku||!row.variantCode;
+    row.duplicate=Boolean((row.sku&&skuCounts.get(row.sku)>1)||(row.variantCode&&codeCounts.get(row.variantCode)>1));
+    row.status=row.duplicate?"duplicate":row.missing?"missing":"complete";
+  }
+  const stats={total:rows.length,withSku:rows.filter(x=>x.sku).length,missing:rows.filter(x=>x.missing).length,duplicate:rows.filter(x=>x.duplicate).length};
+  const search=String(url.searchParams.get("search")||"").trim().toLowerCase();
+  const type=String(url.searchParams.get("type")||"all"), status=String(url.searchParams.get("status")||"all");
+  let filtered=rows;
+  if(type!=="all") filtered=filtered.filter(x=>x.type===type);
+  if(status!=="all") filtered=filtered.filter(x=>x.status===status);
+  if(search) filtered=filtered.filter(x=>[x.productName,x.productCode,x.variantName,x.variantCode,x.sku].some(v=>String(v||"").toLowerCase().includes(search)));
+  filtered.sort((a,b)=>a.productName.localeCompare(b.productName,"vi")||a.variantName.localeCompare(b.variantName,"vi"));
+  if(pathname(url)==="/api/admin/sku/export.csv") {
+    const esc=value=>'"'+String(value??"").replace(/"/g,'""')+'"';
+    const header=["Tên sản phẩm","Mã sản phẩm","Loại sản phẩm","Biến thể","Variant Code","SKU"];
+    const csv="\uFEFF"+[header,...filtered.map(x=>[x.productName,x.productCode,x.type,x.variantName,x.variantCode,x.sku])].map(row=>row.map(esc).join(",")).join("\r\n");
+    const out=new Headers(headers); out.set("Content-Type","text/csv; charset=utf-8"); out.set("Content-Disposition",'attachment; filename="nhat-khang-bike-sku.csv"');
+    return new Response(csv,{status:200,headers:out});
+  }
+  const page=Math.max(1,Number(url.searchParams.get("page"))||1), limit=Math.min(100,Math.max(1,Number(url.searchParams.get("limit"))||20));
+  const total=filtered.length,totalPages=Math.max(1,Math.ceil(total/limit));
+  return json({success:true,data:filtered.slice((page-1)*limit,page*limit),stats,pagination:{page,limit,total,totalPages}},200,headers);
+}
+function pathname(url) { return url.pathname.replace(/\/+$/,"")||"/"; }
+
+async function hmacHex(secret,value) {
+  const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+  const sig=await crypto.subtle.sign("HMAC",key,new TextEncoder().encode(value));
+  return [...new Uint8Array(sig)].map(x=>x.toString(16).padStart(2,"0")).join("");
+}
+function cleanAnalyticsString(value,max=500) { return value===undefined||value===null?"":String(value).trim().slice(0,max); }
+function cleanAnalyticsNumber(value,fallback=0) { const n=Number(value); return Number.isFinite(n)?n:fallback; }
+async function handleAnalytics(request,env,db,headers,url) {
+  const visits=db.collection("visits");
+  if(pathname(url)==="/api/analytics/track" && request.method==="POST") {
+    const body=await request.json().catch(()=>null);
+    if(!body || !body.sessionId) return json({success:false,message:"sessionId is required"},400,headers);
+    const allowed=["page_view","product_view","search","add_cart","checkout","purchase","heartbeat"];
+    const event=allowed.includes(body.event)?body.event:"page_view";
+    const forwarded=request.headers.get("x-forwarded-for")||"";
+    const ip=forwarded.split(",")[0].trim();
+    const ipHash=ip?await hmacHex(env.ANALYTICS_HASH_SECRET||"nhat-khang-bike-analytics",ip):"";
+    const metadata=body.metadata&&typeof body.metadata==="object"&&!Array.isArray(body.metadata)?body.metadata:{};
+    const serialized=JSON.stringify(metadata);
+    const now=new Date();
+    const doc={
+      sessionId:cleanAnalyticsString(body.sessionId,200),event,path:cleanAnalyticsString(body.path,500)||"/",
+      previousPath:cleanAnalyticsString(body.previousPath,500),productId:cleanAnalyticsString(body.productId,200),
+      productTitle:cleanAnalyticsString(body.productTitle,500),searchKeyword:cleanAnalyticsString(body.searchKeyword,300),
+      referrer:cleanAnalyticsString(body.referrer,1000),source:cleanAnalyticsString(body.source,100),
+      medium:cleanAnalyticsString(body.medium,100),campaign:cleanAnalyticsString(body.campaign,200),
+      device:cleanAnalyticsString(body.device,50)||"unknown",browser:cleanAnalyticsString(body.browser,100)||"unknown",
+      browserVersion:cleanAnalyticsString(body.browserVersion,50),os:cleanAnalyticsString(body.os,100)||"unknown",
+      osVersion:cleanAnalyticsString(body.osVersion,50),platform:cleanAnalyticsString(body.platform,100),
+      screenWidth:cleanAnalyticsNumber(body.screenWidth),screenHeight:cleanAnalyticsNumber(body.screenHeight),
+      viewportWidth:cleanAnalyticsNumber(body.viewportWidth),viewportHeight:cleanAnalyticsNumber(body.viewportHeight),
+      pixelRatio:cleanAnalyticsNumber(body.pixelRatio,1),touchSupport:Boolean(body.touchSupport),
+      language:cleanAnalyticsString(body.language,50),languages:Array.isArray(body.languages)?body.languages.map(x=>cleanAnalyticsString(x,100)).filter(Boolean).slice(0,20):[],
+      timezone:cleanAnalyticsString(body.timezone,100),ipHash,userAgent:cleanAnalyticsString(request.headers.get("user-agent"),1000),
+      online:true,metadata:serialized.length<=8000?metadata:{},createdAt:now
+    };
+    const result=await visits.insertOne(doc);
+    return json({success:true,id:result.insertedId},201,headers);
+  }
+  if(pathname(url)==="/api/analytics/dashboard" && request.method==="GET") {
+    const auth=await requireAdmin(request,env,db.collection("users"));
+    if(auth.error) return auth.error;
+    const days=Math.min(Math.max(Number(url.searchParams.get("days"))||30,1),90);
+    const now=new Date(),todayStart=new Date(now); todayStart.setUTCHours(0,0,0,0);
+    const tomorrowStart=new Date(todayStart); tomorrowStart.setUTCDate(tomorrowStart.getUTCDate()+1);
+    const startDate=new Date(todayStart); startDate.setUTCDate(startDate.getUTCDate()-(days-1));
+    const last7=new Date(todayStart); last7.setUTCDate(last7.getUTCDate()-6);
+    const last30=new Date(todayStart); last30.setUTCDate(last30.getUTCDate()-29);
+    const onlineDate=new Date(Date.now()-5*60*1000);
+    const count=filter=>visits.countDocuments(filter);
+    const distinct=filter=>visits.distinct("sessionId",filter);
+    const group=async(match,id,fields)=>{
+      const rows=await visits.aggregate([{$match:match},{$group:{_id:id,...fields}},{$sort:{count:-1}}]).toArray();
+      return rows;
+    };
+    const [totalVisits,unique,todayVisits,todayUnique,last7Visits,last7Unique,last30Visits,last30Unique,online,
+      pages,products,searches,sources,devices,browsers,systems,languages,screens,daily,recent]=await Promise.all([
+      count({createdAt:{$gte:startDate},event:{$ne:"heartbeat"}}),distinct({createdAt:{$gte:startDate}}),
+      count({createdAt:{$gte:todayStart,$lt:tomorrowStart},event:{$ne:"heartbeat"}}),distinct({createdAt:{$gte:todayStart,$lt:tomorrowStart}}),
+      count({createdAt:{$gte:last7},event:{$ne:"heartbeat"}}),distinct({createdAt:{$gte:last7}}),
+      count({createdAt:{$gte:last30},event:{$ne:"heartbeat"}}),distinct({createdAt:{$gte:last30}}),distinct({createdAt:{$gte:onlineDate}}),
+      visits.aggregate([{$match:{createdAt:{$gte:startDate},event:{$in:["page_view","product_view"]}}},{$group:{_id:"$path",visits:{$sum:1}}},{$sort:{visits:-1}},{$limit:10},{$project:{_id:0,path:"$_id",visits:1}}]).toArray(),
+      visits.aggregate([{$match:{createdAt:{$gte:startDate},event:{$in:["product_view","page_view"]},productId:{$nin:["",null]}}},{$group:{_id:"$productId",title:{$first:"$productTitle"},views:{$sum:1}}},{$sort:{views:-1}},{$limit:20},{$project:{_id:0,productId:"$_id",title:1,views:1}}]).toArray(),
+      visits.aggregate([{$match:{createdAt:{$gte:startDate},event:"search",searchKeyword:{$nin:["",null]}}},{$group:{_id:"$searchKeyword",searches:{$sum:1}}},{$sort:{searches:-1}},{$limit:20},{$project:{_id:0,keyword:"$_id",searches:1}}]).toArray(),
+      visits.aggregate([{$match:{createdAt:{$gte:startDate},source:{$nin:["",null]}}},{$group:{_id:"$source",visits:{$sum:1}}},{$sort:{visits:-1}},{$limit:20},{$project:{_id:0,source:"$_id",visits:1}}]).toArray(),
+      group({createdAt:{$gte:startDate}},"$device",{count:{$sum:1}}).then(rows=>rows.map(x=>({device:x._id,count:x.count}))),
+      group({createdAt:{$gte:startDate}},"$browser",{count:{$sum:1}}).then(rows=>rows.map(x=>({browser:x._id,count:x.count}))),
+      group({createdAt:{$gte:startDate}},"$os",{count:{$sum:1}}).then(rows=>rows.map(x=>({os:x._id,count:x.count}))),
+      visits.aggregate([{$match:{createdAt:{$gte:startDate}}},{$group:{_id:"$language",count:{$sum:1}}},{$sort:{count:-1}},{$limit:20},{$project:{_id:0,language:"$_id",count:1}}]).toArray(),
+      visits.aggregate([{$match:{createdAt:{$gte:startDate},screenWidth:{$gt:0}}},{$group:{_id:{width:"$screenWidth",height:"$screenHeight"},count:{$sum:1}}},{$sort:{count:-1}},{$limit:20},{$project:{_id:0,width:"$_id.width",height:"$_id.height",count:1}}]).toArray(),
+      visits.aggregate([{$match:{createdAt:{$gte:startDate},event:{$ne:"heartbeat"}}},{$group:{_id:{$dateToString:{format:"%Y-%m-%d",date:"$createdAt"}},visits:{$sum:1},sessions:{$addToSet:"$sessionId"}}},{$project:{_id:0,date:"$_id",visits:1,unique:{$size:"$sessions"}}},{$sort:{date:1}}]).toArray(),
+      visits.find({}).sort({createdAt:-1}).limit(50).project({sessionId:1,event:1,path:1,productId:1,productTitle:1,searchKeyword:1,source:1,device:1,browser:1,os:1,screenWidth:1,screenHeight:1,language:1,timezone:1,createdAt:1}).toArray()
+    ]);
+    const summary={totalVisits,uniqueVisitors:unique.length,onlineVisitors:online.length,todayVisits,todayUniqueVisitors:todayUnique.length,last7DaysVisits:last7Visits,last7DaysUniqueVisitors:last7Unique.length,last30DaysVisits:last30Visits,last30DaysUniqueVisitors:last30Unique.length};
+    return json({success:true,summary,...summary,topPages:pages,topProducts:products,topSearches:searches,topReferrers:sources,devices,browsers,operatingSystems:systems,languages,screenSizes:screens,dailyStats:daily,recentVisits:recent},200,headers);
+  }
+  return json({success:false,error:"API_NOT_MIGRATED",path:url.pathname},501,headers);
+}
+
+
 async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
   if (cronExpression !== "17 20 * * *") {
     console.warn("[Worker Cron] No handler registered for cron:", cronExpression);
@@ -1312,6 +1446,13 @@ export default {
       }
       if (path === "/api/vehicles" || path.startsWith("/api/vehicles/")) {
         return await handleVehicleRead(request, env, db, headers, url);
+      }
+
+      if (path === "/api/admin/sku" || path.startsWith("/api/admin/sku/")) {
+        if (request.method === "GET") return await handleSkuManagement(request, env, db, headers, url);
+      }
+      if (path === "/api/analytics/track" || path === "/api/analytics/dashboard") {
+        if (["POST","GET"].includes(request.method)) return await handleAnalytics(request, env, db, headers, url);
       }
 
       if (path === "/api/tax/overview" || path.startsWith("/api/tax/")) return await handleTax(request, env, db, headers, url);
