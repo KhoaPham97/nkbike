@@ -76,4 +76,22 @@ jobs:
             "$BASE_URL/api/health"
 
           echo
+          echo "Checking product availability endpoint..."
+          curl --fail --silent --show-error "$BASE_URL/api/products?type=all&page=1&limit=1" | grep -q '"products"'
+
+          echo
+          echo "Checking order creation validation route..."
+          ORDER_RESPONSE="$(curl --silent --show-error -X POST \
+            -H "Content-Type: application/json" \
+            -d '{"items":[]}' \
+            -w '\n%{http_code}' \
+            "$BASE_URL/api/orders")"
+          ORDER_STATUS="\${ORDER_RESPONSE##*
+\n'}"
+          if [[ "$ORDER_STATUS" != "400" ]]; then
+            printf 'Expected order validation HTTP 400, received %s\n%s\n' "$ORDER_STATUS" "$ORDER_RESPONSE"
+            exit 1
+          fi
+
+          echo
           echo "Staging smoke tests passed."
