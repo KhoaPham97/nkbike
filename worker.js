@@ -2034,6 +2034,14 @@ export default {
       }
 
 
+
+      if (["/api/tiktok/shops","/api/tiktok/orders","/api/tiktok/products","/api/tiktok/returns","/api/tiktok/internal-products","/api/tiktok/sku-mappings","/api/tiktok/analytics"].includes(path) && request.method === "GET") {
+        return await handleTikTokReads(request, env, db, headers, url);
+      }
+      if ((path.startsWith("/api/tiktok/shops/") && request.method === "DELETE") || (path === "/api/tiktok/sku-mappings" && request.method === "POST")) {
+        return await handleTikTokWrites(request, env, db, headers, url);
+      }
+
       if (path === "/api/shopee/orders" || /^\/api\/shopee\/orders\/[^/]+$/.test(path) || path === "/api/shopee/sync/status") {
         if (request.method === "GET") return await handleShopeeOrderReads(request, env, db, headers, url);
       }
