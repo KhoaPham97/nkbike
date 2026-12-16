@@ -1775,6 +1775,83 @@ async function handleShopeeOrderReads(request,env,db,headers,url) {
 }
 
 
+
+
+async function handleShopeeReturnsStockSyncRead(request,env,db,headers,url) {
+  const auth=await requireAdmin(request,env,db.collection("users"));if(auth.error)return auth.error;
+  const path=pathname(url),q=url.searchParams;
+  if(path==="/api/shopee/returns") {
+    const shopId=String(q.get("shopId")||q.get("shop_id")||"").trim();if(!shopId)return json({success:false,message:"Vui lòng chọn shop Shopee."},400,headers);
+    const page=Math.max(1,Number(q.get("page"))||1),limit=Math.min(100,Math.max(1,Number(q.get("limit"))||20)),filter={shopId};
+    const warehouseStatus=q.get("warehouseStatus")||q.get("status")||"all",returnType=q.get("returnType")||"all",keyword=String(q.get("keyword")||"").trim();
+    if(warehouseStatus!=="all")filter.warehouseStatus=warehouseStatus;if(returnType!=="all")filter.returnType=returnType;
+    if(keyword){const rx={$regex:workerEscapeRegex(keyword),$options:"i"};filter.$or=[{returnSn:rx},{orderSn:rx},{trackingNumber:rx},{packageNumber:rx},{buyerUsername:rx},{textReason:rx}];}
+    const collection=db.collection("shopeereturns");
+    const [data,total]=await Promise.all([collection.find(filter).sort({updateTime:-1,updatedAt:-1,_id:-1}).skip((page-1)*limit).limit(limit).toArray(),collection.countDocuments(filter)]);
+    return json({success:true,data,pagination:{page,limit,total,totalPages:Math.max(1,Math.ceil(total/limit))},total},200,headers);
+  }
+  const returnDetail=path.match(/^\/api\/shopee\/returns\/([^/]+)$/);
+  if(returnDetail&&request.method==="GET") {
+    const shopId=String(q.get("shopId")||q.get("shop_id")||"").trim();if(!shopId)return json({success:false,message:"Vui lòng chọn shop Shopee."},400,headers);
+    const doc=await db.collection("shopeereturns").findOne({shopId,returnSn:decodeURIComponent(returnDetail[1])});
+    if(!doc)return json({success:false,message:"Không tìm thấy phiếu hàng hoàn."},404,headers);
+    return json({success:true,data:doc},200,headers);
+  }
+  if(path==="/api/shopee/stock-sync/settings"&&request.method==="GET") {
+    const collection=db.collection("shopee_stock_sync_settings");let settings=await collection.findOne({_id:"global"});
+    if(!settings){const defaults={_id:"global",enabled:false,intervalMinutes:5,maxRetries:3,retryDelayMs:2000,safetyBuffer:0,lastRunAt:null,lastSuccessAt:null,lastErrorAt:null,lastError:"",lastRunStatus:"idle"};await collection.updateOne({_id:"global"},{$setOnInsert:defaults},{upsert:true});settings=await collection.findOne({_id:"global"});}
+    return json({success:true,data:settings},200,headers);
+  }
+  if(path==="/api/shopee/stock-sync/status"&&request.method==="GET") {
+    const settingsCollection=db.collection("shopee_stock_sync_settings"),logs=db.collection("shopeestocksynclogs");
+    let settings=await settingsCollection.findOne({_id:"global"});
+    if(!settings){const defaults={_id:"global",enabled:false,intervalMinutes:5,maxRetries:3,retryDelayMs:2000,safetyBuffer:0,lastRunStatus:"idle"};await settingsCollection.updateOne({_id:"global"},{$setOnInsert:defaults},{upsert:true});settings=await settingsCollection.findOne({_id:"global"});}
+    const latestLog=await logs.find({}).sort({createdAt:-1}).limit(1).next();
+    return json({success:true,data:{settings,isRunning:latestLog?.status==="running",latestLog}},200,headers);
+  }
+  if(path==="/api/shopee/stock-sync/history"&&request.method==="GET") {
+    const page=Math.max(1,Number(q.get("page"))||1),limit=Math.min(100,Math.max(1,Number(q.get("limit"))||20)),filter={};
+    if(q.get("status"))filter.status=String(q.get("status"));
+    const logs=db.collection("shopeestocksynclogs");
+    const [items,total]=await Promise.all([logs.find(filter).sort({createdAt:-1}).skip((page-1)*limit).limit(limit).toArray(),logs.countDocuments(filter)]);
+    return json({success:true,data:{items,pagination:{page,limit,total,totalPages:Math.ceil(total/limit)} }},200,headers);
+  }
+  if(path==="/api/shopee/notifications"&&request.method==="GET") {
+    const limit=Math.min(100,Math.max(1,Number(q.get("limit"))||50)),collection=db.collection("shopeeordernotifications");
+    const [notifications,unreadCount]=await Promise.all([collection.find({}).sort({notifiedAt:-1}).limit(limit).toArray(),collection.countDocuments({read:false})]);
+    return json({success:true,notifications,unreadCount},200,headers);
+  }
+  const notification=path.match(/^\/api\/shopee\/notifications\/([^/]+)\/read$/);
+  if(notification&&request.method==="PATCH") {
+    if(!ObjectId.isValid(notification[1]))return json({success:false,message:"Không tìm thấy thông báo."},404,headers);
+    const result=await db.collection("shopeeordernotifications").findOneAndUpdate({_id:new ObjectId(notification[1])},{$set:{read:true}},{returnDocument:"after"});
+    if(!result)return json({success:false,message:"Không tìm thấy thông báo."},404,headers);
+    return json({success:true,notification:result},200,headers);
+  }
+  if(path==="/api/shopee/notifications/read-all"&&request.method==="PATCH") {
+    await db.collection("shopeeordernotifications").updateMany({read:false},{$set:{read:true}});
+    return json({success:true},200,headers);
+  }
+  if(path==="/api/shopee/documents"&&request.method==="GET") {
+    const shopId=String(q.get("shopId")||q.get("shop_id")||"").trim();if(!shopId)return json({success:false,message:"Vui lòng chọn shop Shopee."},400,headers);
+    const filter={shopId};if(q.get("month"))filter.periodKey=String(q.get("month")).trim();
+    const data=await db.collection("shopeedocuments").find(filter).project({htmlContent:0,extractedText:0}).sort({periodKey:-1,kind:1}).limit(200).toArray().then(rows=>rows.map(doc=>({...doc,htmlAvailable:Boolean(doc.htmlGeneratedAt&&!doc.conversionError)})));
+    return json({success:true,data},200,headers);
+  }
+  const documentView=path.match(/^\/api\/shopee\/documents\/([^/]+)\/view$/);
+  if(documentView&&request.method==="GET") {
+    const shopId=String(q.get("shopId")||q.get("shop_id")||"").trim();
+    if(!shopId||!ObjectId.isValid(documentView[1]))return json({success:false,message:"Không tìm thấy chứng từ."},404,headers);
+    const doc=await db.collection("shopeedocuments").findOne({_id:new ObjectId(documentView[1]),shopId});
+    if(!doc)return json({success:false,message:"Không tìm thấy chứng từ."},404,headers);
+    if(!["ready","downloaded"].includes(doc.status))return json({success:false,message:"Chứng từ chưa được tải hoàn tất từ Shopee."},409,headers);
+    if(!doc.htmlContent)return json({success:false,message:doc.conversionError||"Chưa có bản xem HTML. Cần đồng bộ/tải lại chứng từ trên backend hỗ trợ Cloudinary."},422,headers);
+    return json({success:true,data:{kind:doc.kind,periodKey:doc.periodKey,fileName:doc.fileName,htmlContent:doc.htmlContent,extractedText:doc.extractedText,htmlGeneratedAt:doc.htmlGeneratedAt}},200,headers);
+  }
+  return json({success:false,error:"API_NOT_MIGRATED",path},501,headers);
+}
+
+
 async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
   if (cronExpression !== "17 20 * * *") {
     console.warn("[Worker Cron] No handler registered for cron:", cronExpression);
