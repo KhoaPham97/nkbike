@@ -16,7 +16,7 @@ This file is the source-of-truth checklist for replacing the Express/Render API 
 | MongoDB health | IN PROGRESS | Direct MongoDB driver connection; validate Atlas connectivity in deployed Worker |
 | Admin sign-in | IN PROGRESS | `POST /api/signin`; compare token shape, role rules, expiry and token persistence with existing auth controller |
 | Settings GET/PUT/reset | IN PROGRESS | Existing settings contract/defaults must be checked field-for-field; preserve timestamps and schema behavior |
-| All other APIs | NOT STARTED | Worker currently returns `API_NOT_MIGRATED` |
+| Category APIs | IN PROGRESS | `GET /api/categorys`, `GET /api/categorys/:id`, `POST /api/categorys`, `PATCH /api/categorys/:id`, `DELETE /api/categorys/:id` ported to Worker; mutations require admin authorization; contract tests and deployed validation pending |
 
 ## HTTP route migration inventory
 
@@ -25,7 +25,7 @@ Routes mounted by `app.js` and the additional chat route mounted by `index.js`:
 | Express route mount | Required API parity | Status |
 |---|---|---|
 | `/api/signin`, `/api/signup`, `/api/signout` | Login, registration and token revocation are implemented in Worker; still require contract tests against production data and frontend | IN PROGRESS |
-| `/api` category routes | Category list/create/update/delete and public category behavior | NOT STARTED |
+| `/api` category routes | Category list/create/update/delete and public category behavior | IN PROGRESS | Native MongoDB collection `categories`; read endpoints public, mutations admin-only in Worker |
 | `/api/products`, `/api/product` | Public catalog, search, category, reviews, admin CRUD, top selling, rating updates | NOT STARTED |
 | user routes | User profile, account management, permissions | NOT STARTED |
 | cart routes | Cart read/write and customer authorization | NOT STARTED |
