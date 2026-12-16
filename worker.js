@@ -510,18 +510,18 @@ async function handleProductList(request, env, db, headers, url) {
   const ids = rows.map((p) => p._id);
   const [shopeeOrders, websiteOrders, batches] = ids.length ? await Promise.all([
     db.collection("shopeeorders").find({ "items.productId": { $in: ids }, "items.reservedQty": { $gt: 0 } }, { projection: { items: 1 } }).toArray(),
-    db.collection("orders").find({ "items.productId": { $in: ids }, status: { $in: ["pending", "confirmed", "shipping"] }, stockReserved: true }, { projection: { items: 1 } }).toArray(),
-    db.collection("inventorybatches").find({ productId: { $in: ids }, isActive: true }, { projection: { productId: 1, variantCode: 1, variantName: 1, remainingQty: 1 } }).toArray(),
+    db.collection("orders").find({ "items.productId": { $in: ids }, status: { $in: ["pending", "confirmed", "shipping"] }, stockReserved: true }, { projection: { "items.productId": 1, "items.variantCode": 1, "items.variantName": 1, "items.qty": 1, "items.reservedBatchAllocations": 1 } }).toArray(),
+    db.collection("inventorybatches").find({ productId: { $in: ids }, isActive: { $ne: false } }, { projection: { productId: 1, variantCode: 1, variantName: 1, remainingQty: 1, reservedQty: 1 } }).toArray(),
   ]) : [[], [], []];
   const batchCode = new Map(), batchName = new Map(), batchProduct = new Map();
   for (const b of batches) {
     const pid = String(b.productId), code = String(b.variantCode || "").trim(), name = String(b.variantName || "").trim().toLowerCase();
     const map = code ? batchCode : name ? batchName : batchProduct, key = code ? pid + ":" + code : name ? pid + ":" + name : pid;
-    const v = map.get(key) || { physicalQty: 0 }; v.physicalQty += Math.max(0, Number(b.remainingQty) || 0); map.set(key, v);
+    const v = map.get(key) || { physicalQty: 0 }; v.physicalQty += Math.max(0, (Number(b.remainingQty) || 0) - (Number(b.reservedQty) || 0)); map.set(key, v);
   }
   const heldWebsiteCode = new Map(), heldWebsiteName = new Map(), heldWebsiteProduct = new Map();
   for (const order of websiteOrders) for (const item of order.items || []) {
-    if (!item.productId) continue;
+    if (!item.productId || (Array.isArray(item.reservedBatchAllocations) && item.reservedBatchAllocations.length > 0)) continue;
     const pid = String(item.productId), code = String(item.variantCode || "").trim(), name = String(item.variantName || "").trim().toLowerCase();
     const map = code ? heldWebsiteCode : name ? heldWebsiteName : heldWebsiteProduct, key = code ? pid + ":" + code : name ? pid + ":" + name : pid;
     map.set(key, (map.get(key) || 0) + Math.max(0, Number(item.qty) || 0));
