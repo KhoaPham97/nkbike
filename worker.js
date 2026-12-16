@@ -1669,8 +1669,7 @@ async function handleShopeeStockRead(request,env,db,headers,url) {
       return {...t,allocations,orderInfo};
     });
     const summaryByKind={};for(const row of summary)summaryByKind[row._id||"unknown"]={count:row.count,totalQty:row.totalQty};
-    const pageLimit=Math.min(100,Math.max(1,Number(q.get("limit"))||50));
-    return json({success:true,message:"Lấy lịch sử giao dịch kho Shopee thành công.",transactions:enriched,pagination:{page:Math.max(1,Number(q.get("page"))||1),limit:pageLimit,total,totalPages:Math.ceil(total/pageLimit),hasNextPage:page*pageLimit<total,hasPrevPage:page>1},summary:summaryByKind},200,headers);
+    return json({success:true,message:"Lấy lịch sử giao dịch kho Shopee thành công.",transactions:enriched,pagination:{page:currentPage,limit:pageLimit,total,totalPages:Math.ceil(total/pageLimit),hasNextPage:currentPage*pageLimit<total,hasPrevPage:currentPage>1},summary:summaryByKind},200,headers);
   }
   if(path==="/api/shopee/auto-stock/orders") {
     const filter={orderStatus:"COMPLETED"},pageLimit=Math.min(500,Math.max(1,Number(q.get("limit"))||100)),currentPage=Math.max(1,Number(q.get("page"))||1);
