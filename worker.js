@@ -659,7 +659,138 @@ async function handleCustomerRead(request, env, db, headers, url) {
   return json({ success: false, error: "API_NOT_MIGRATED", path }, 501, headers);
 }
 
-async function handleVehicleRead(request, db, headers, url) {
+
+
+async function handleTax(request, env, db, headers, url) {
+  const auth = await requireAdmin(request, env, db.collection("users"));
+  if (auth.error) return auth.error;
+  const path = url.pathname;
+  const profiles = db.collection("taxprofiles");
+  const entries = db.collection("taxentries");
+  const amount = value => Math.max(0, Number(value) || 0);
+  const ensureProfiles = async () => {
+    await profiles.updateOne({profileType:"individual"},{$setOnInsert:{profileType:"individual",displayName:"Hồ sơ cá nhân"}},{upsert:true});
+    await profiles.updateOne({profileType:"company"},{$setOnInsert:{profileType:"company",displayName:"Công ty NHẬT KHANG BIKE"}},{upsert:true});
+  };
+  if (path === "/api/tax/overview" && request.method === "GET") {
+    await ensureProfiles();
+    const parseDate = (value,end=false) => {
+      const d = new Date(value);
+      if (Number.isNaN(d.getTime())) throw new Error("Ngày lọc không hợp lệ.");
+      if (end) d.setHours(23,59,59,999); else d.setHours(0,0,0,0);
+      return d;
+    };
+    const from = url.searchParams.get("from") ? parseDate(url.searchParams.get("from")) : new Date(new Date().getFullYear(),new Date().getMonth(),1);
+    const to = url.searchParams.get("to") ? parseDate(url.searchParams.get("to"),true) : new Date();
+    if (from > to) return json({success:false,message:"Khoảng ngày không hợp lệ."},400,headers);
+    const [profileRows,rows] = await Promise.all([
+      profiles.find({}).sort({profileType:1}).toArray(),
+      entries.find({occurredAt:{$gte:from,$lte:to},status:{$ne:"excluded"}}).sort({occurredAt:-1}).limit(5000).toArray()
+    ]);
+    const summarize = type => {
+      const own = rows.filter(row=>row.profileType===type);
+      const sum = key => own.reduce((total,row)=>total+amount(row[key]),0);
+      return {transactionCount:own.length,grossRevenue:sum("grossRevenue"),refundAmount:sum("refundAmount"),netRevenue:Math.max(0,sum("grossRevenue")-sum("refundAmount")),withheldVat:sum("platformWithheldVat"),withheldPit:sum("platformWithheldPit"),platformFees:sum("platformFees"),otherExpenses:sum("otherExpenses"),needsReview:own.filter(row=>row.status==="needs_review").length,unassignedCount:rows.filter(row=>row.profileType==="unassigned").length};
+    };
+    return json({success:true,period:{from,to},profiles:profileRows.map(profile=>({...profile,summary:summarize(profile.profileType)})),unassigned:rows.filter(row=>row.profileType==="unassigned").length,entries:rows,notice:"Số liệu là dữ liệu quản trị sơ bộ. Chỉ tính thuế sau khi đối soát chủ thể, doanh thu, hoàn/huỷ và cấu hình phương pháp thuế theo hồ sơ pháp lý."},200,headers);
+  }
+  if (path === "/api/tax/sync" && request.method === "POST") {
+    await ensureProfiles();
+    const ops = []; let scanned=0;
+    const push = row => { scanned++; ops.push({updateOne:{filter:{source:row.source,sourceId:row.sourceId},update:{$setOnInsert:row,$set:{syncedAt:new Date()}},upsert:true}}); };
+    const website = await db.collection("orders").find({status:"completed"},{projection:{code:1,totalAmount:1,created_at:1,customerName:1,status:1}}).toArray();
+    for (const order of website) push({source:"website",sourceId:String(order._id),orderCode:order.code||"",occurredAt:order.created_at||new Date(),customerLabel:order.customerName||"",grossRevenue:amount(order.totalAmount),currency:"VND",profileType:"unassigned",status:"needs_review",sourceSnapshot:{orderId:String(order._id),status:order.status}});
+    const shopee = await db.collection("shopeeorders").find({orderStatus:{$in:["COMPLETED","completed"]}},{projection:{shopId:1,orderSn:1,totalAmount:1,createTime:1,buyerUsername:1,orderStatus:1}}).toArray();
+    const snaps = await db.collection("shopeerevenuesnapshots").find({},{projection:{shopId:1,orderSn:1,totalOrderAmount:1,feeBreakdown:1,rawIncome:1}}).toArray();
+    const snapMap = new Map(snaps.map(item=>[String(item.shopId)+":"+item.orderSn,item]));
+    for (const order of shopee) {
+      const snap=snapMap.get(String(order.shopId)+":"+order.orderSn), raw=snap?.rawIncome||{};
+      push({source:"shopee",sourceId:String(order.shopId)+":"+order.orderSn,orderCode:order.orderSn,occurredAt:order.createTime||new Date(),customerLabel:order.buyerUsername||"",grossRevenue:amount(snap?.totalOrderAmount||order.totalAmount),platformWithheldVat:amount(raw.vat_amount||raw.vat),platformWithheldPit:amount(raw.income_tax_amount||raw.tax_amount),currency:"VND",profileType:"unassigned",status:"needs_review",sourceSnapshot:{shopId:order.shopId,orderStatus:order.orderStatus,hasRevenueSnapshot:Boolean(snap)}});
+    }
+    const tiktok = await db.collection("tiktokorders").find({status:{$in:["COMPLETED","completed"]}},{projection:{shopId:1,orderId:1,totalAmount:1,createTime:1,recipientName:1,status:1,currency:1}}).toArray();
+    for (const order of tiktok) push({source:"tiktok",sourceId:String(order.shopId)+":"+order.orderId,orderCode:order.orderId,occurredAt:order.createTime||new Date(),customerLabel:order.recipientName||"",grossRevenue:amount(order.totalAmount),currency:order.currency||"VND",profileType:"unassigned",status:"needs_review",sourceSnapshot:{shopId:order.shopId,orderStatus:order.status}});
+    if (ops.length) await entries.bulkWrite(ops,{ordered:false});
+    return json({success:true,scanned,message:"Đã quét nguồn đơn hoàn tất. Giao dịch mới được đưa vào danh sách chờ phân loại; dữ liệu đã phân loại không bị ghi đè."},200,headers);
+  }
+  const entryMatch=path.match(/^\/api\/tax\/entries\/([^/]+)$/);
+  if (entryMatch && request.method==="PATCH") {
+    if (!ObjectId.isValid(entryMatch[1])) return json({success:false,message:"ID giao dịch không hợp lệ."},400,headers);
+    const body=await request.json().catch(()=>null);
+    if (!body) return json({success:false,message:"Dữ liệu cập nhật không hợp lệ."},400,headers);
+    const profileType=String(body.profileType||""), status=String(body.status||"needs_review");
+    if (!["individual","company","unassigned"].includes(profileType)) return json({success:false,message:"Hồ sơ phân loại không hợp lệ."},400,headers);
+    if (!["needs_review","reconciled","excluded"].includes(status)) return json({success:false,message:"Trạng thái đối soát không hợp lệ."},400,headers);
+    const entry=await entries.findOneAndUpdate({_id:new ObjectId(entryMatch[1])},{$set:{profileType,status,refundAmount:amount(body.refundAmount),platformWithheldVat:amount(body.platformWithheldVat),platformWithheldPit:amount(body.platformWithheldPit),platformFees:amount(body.platformFees),otherExpenses:amount(body.otherExpenses),notes:String(body.notes||"").slice(0,2000)}},{returnDocument:"after"});
+    if (!entry) return json({success:false,message:"Không tìm thấy giao dịch thuế."},404,headers);
+    return json({success:true,entry},200,headers);
+  }
+  const profileMatch=path.match(/^\/api\/tax\/profiles\/([^/]+)$/);
+  if (profileMatch && request.method==="PUT") {
+    if (!["individual","company"].includes(profileMatch[1])) return json({success:false,message:"Loại hồ sơ không hợp lệ."},400,headers);
+    const body=await request.json().catch(()=>null);
+    if (!body || typeof body!=="object" || Array.isArray(body)) return json({success:false,message:"Dữ liệu hồ sơ không hợp lệ."},400,headers);
+    const fields=["displayName","taxCode","legalName","address","taxMethod","vatRatePercent","pitRatePercent","citRatePercent","annualThreshold","isConfigured"], update={};
+    for (const key of fields) if (body[key]!==undefined) update[key]=body[key];
+    const profile=await profiles.findOneAndUpdate({profileType:profileMatch[1]},{$set:update,$setOnInsert:{profileType:profileMatch[1],displayName:profileMatch[1]==="company"?"Công ty NHẬT KHANG BIKE":"Hồ sơ cá nhân"}},{upsert:true,returnDocument:"after"});
+    return json({success:true,profile},200,headers);
+  }
+  return json({success:false,error:"API_NOT_MIGRATED",path},501,headers);
+}
+
+async function handleStockAlerts(request, env, db, headers, url) {
+  const auth=await requireAdmin(request,env,db.collection("users"));
+  if(auth.error) return auth.error;
+  const configs=db.collection("stockalertconfigs"), events=db.collection("stockalertevents");
+  const path=url.pathname;
+  if(path==="/api/stock-alerts" && request.method==="GET") {
+    const [configRows,eventRows,productCount,pendingCount]=await Promise.all([
+      configs.find({}).sort({updatedAt:-1}).toArray(),events.find({}).sort({createdAt:-1}).limit(100).toArray(),
+      db.collection("products").countDocuments(),events.countDocuments({deliveryStatus:"pending_setup"})
+    ]);
+    const configured=Boolean(env.ZALO_OA_ACCESS_TOKEN&&env.ZALO_GROUP_ID);
+    return json({success:true,data:{configs:configRows,events:eventRows,productCount,pendingCount,zalo:{configured,channel:"user",status:configured?"configured":"not_configured",reason:configured?"":"Cần Zalo OA, nhóm chat GMF và quyền gửi tin nhóm."}}},200,headers);
+  }
+  if(path==="/api/stock-alerts/config" && request.method==="PUT") {
+    const body=await request.json().catch(()=>null);
+    const productId=String(body?.productId||""), variantCode=String(body?.variantCode||"PRODUCT");
+    const threshold=Number(body?.threshold);
+    if(!ObjectId.isValid(productId)||!Number.isInteger(threshold)||threshold<0) return json({success:false,message:"Thiếu productId hoặc ngưỡng phải là số nguyên không âm."},400,headers);
+    const product=await db.collection("products").findOne({_id:new ObjectId(productId)},{projection:{_id:1}});
+    if(!product) return json({success:false,message:"Không tìm thấy sản phẩm."},404,headers);
+    const config=await configs.findOneAndUpdate({productId:new ObjectId(productId),variantCode},{$set:{threshold,enabled:body.enabled!==false}},{upsert:true,returnDocument:"after"});
+    return json({success:true,data:config},200,headers);
+  }
+  if(path.startsWith("/api/stock-alerts/config/") && request.method==="DELETE") {
+    const id=path.split("/").pop();
+    if(!ObjectId.isValid(id)) return json({success:false,message:"ID cấu hình không hợp lệ."},400,headers);
+    await configs.deleteOne({_id:new ObjectId(id)});
+    return json({success:true},200,headers);
+  }
+  if(path==="/api/stock-alerts/preview" && request.method==="GET") {
+    const [products,enabledConfigs]=await Promise.all([
+      db.collection("products").find({},{projection:{title:1,code:1,type:1,qty:1,reservedQty:1,variants:1}}).toArray(),
+      configs.find({enabled:true}).toArray()
+    ]);
+    const map=new Map(enabledConfigs.map(row=>[String(row.productId)+"::"+row.variantCode,row]));
+    const rows=[];
+    for(const product of products) {
+      const variants=Array.isArray(product.variants)&&product.variants.length?product.variants:[null];
+      for(const variant of variants) {
+        const key=variant?String(variant.variantCode||variant.sku||variant._id||variant.name):"PRODUCT";
+        const config=map.get(String(product._id)+"::"+key);
+        if(!config) continue;
+        const qty=Number(variant?variant.qty:product.qty)||0, reserved=Number(variant?variant.reservedQty:product.reservedQty)||0, availableQty=Math.max(0,qty-reserved);
+        rows.push({productId:product._id,title:product.title,code:product.code,type:product.type,variantCode:key,variantName:variant?.name||"",availableQty,threshold:config.threshold,status:availableQty<=config.threshold?"low":"normal"});
+      }
+    }
+    return json({success:true,data:rows},200,headers);
+  }
+  if(path==="/api/stock-alerts/test-zalo" && request.method==="POST") return json({success:false,error:"EXTERNAL_INTEGRATION_NOT_MIGRATED",message:"Gửi thử Zalo vẫn chạy trên backend tích hợp hiện tại; chưa chuyển endpoint này sang Worker."},501,headers);
+  return json({success:false,error:"API_NOT_MIGRATED",path},501,headers);
+}
+
+
+async function handleVehicleRead(request, env, db, headers, url) {
   const path = url.pathname.replace(/\/+$/, "") || "/";
   const vehicles = db.collection("vehicles");
   const type = String(url.searchParams.get("type") || "");
@@ -713,7 +844,37 @@ async function handleVehicleRead(request, db, headers, url) {
     const products = rows.map((p) => ({ ...p, categoryId: p.categoryId ? categoryMap.get(String(p.categoryId)) || p.categoryId : p.categoryId }));
     return json({ success: true, vehicle, products, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } }, 200, headers);
   }
+  if (["POST","PUT","DELETE"].includes(request.method)) {
+    const auth = await requireAdmin(request, env, db.collection("users"));
+    if (auth.error) return auth.error;
+  }
+  if (request.method === "POST" && path === "/api/vehicles") {
+    const body = await request.json().catch(()=>null);
+    if (!body || !String(body.name||"").trim()) return json({success:false,message:"Tên xe là bắt buộc"},400,headers);
+    if (!["1","2","3"].includes(String(body.type))) return json({success:false,message:"Loại xe không hợp lệ"},400,headers);
+    const now=new Date(), vehicle={name:String(body.name).trim(),brand:String(body.brand||"").trim(),type:String(body.type),image:String(body.image||""),description:String(body.description||""),isVisible:body.isVisible!==false,created_at:now,updated_at:now};
+    const inserted=await vehicles.insertOne(vehicle);
+    return json({success:true,vehicle:{...vehicle,_id:inserted.insertedId}},201,headers);
+  }
   const detailMatch = path.match(/^\/api\/vehicles\/([^/]+)$/);
+  if (detailMatch && request.method === "PUT") {
+    if (!ObjectId.isValid(detailMatch[1])) return json({success:false,message:"ID xe không hợp lệ"},400,headers);
+    const body=await request.json().catch(()=>null);
+    if (!body || typeof body!=="object" || Array.isArray(body)) return json({success:false,message:"Dữ liệu xe không hợp lệ"},400,headers);
+    const update={updated_at:new Date()};
+    for(const key of ["name","brand","image","description"]) if(body[key]!==undefined) update[key]=String(body[key]||"").trim();
+    if(body.type!==undefined) { if(!["1","2","3"].includes(String(body.type))) return json({success:false,message:"Loại xe không hợp lệ"},400,headers); update.type=String(body.type); }
+    if(body.isVisible!==undefined) update.isVisible=Boolean(body.isVisible);
+    const vehicle=await vehicles.findOneAndUpdate({_id:new ObjectId(detailMatch[1])},{$set:update},{returnDocument:"after"});
+    if(!vehicle) return json({success:false,message:"Không tìm thấy xe"},404,headers);
+    return json({success:true,vehicle},200,headers);
+  }
+  if (detailMatch && request.method === "DELETE") {
+    if (!ObjectId.isValid(detailMatch[1])) return json({success:false,message:"ID xe không hợp lệ"},400,headers);
+    const result=await vehicles.deleteOne({_id:new ObjectId(detailMatch[1])});
+    if(!result.deletedCount) return json({success:false,message:"Không tìm thấy xe"},404,headers);
+    return json({success:true,message:"Xóa xe thành công"},200,headers);
+  }
   if (detailMatch && request.method === "GET") {
     if (!ObjectId.isValid(detailMatch[1])) return json({ success: false, message: "ID xe không hợp lệ" }, 400, headers);
     const vehicle = await vehicles.findOne({ _id: new ObjectId(detailMatch[1]) });
@@ -1130,7 +1291,7 @@ export default {
 
 
       if (path === "/api/categorys" || path.startsWith("/api/categorys/")) {
-        if (request.method === "GET") return await handleCategoryRead(request, db, headers, url);
+        return await handleCategories(request, env, db, headers, url);
       }
       if (path === "/api/admin/cost-management" || path.startsWith("/api/admin/cost-management/")) {
         if (request.method === "GET") return await handleCostRead(request, env, db, headers, url);
@@ -1140,8 +1301,11 @@ export default {
         if (request.method === "GET") return await handleCustomerRead(request, env, db, headers, url);
       }
       if (path === "/api/vehicles" || path.startsWith("/api/vehicles/")) {
-        if (request.method === "GET") return await handleVehicleRead(request, db, headers, url);
+        return await handleVehicleRead(request, env, db, headers, url);
       }
+
+      if (path === "/api/tax/overview" || path.startsWith("/api/tax/")) return await handleTax(request, env, db, headers, url);
+      if (path === "/api/stock-alerts" || path.startsWith("/api/stock-alerts/")) return await handleStockAlerts(request, env, db, headers, url);
 
       if ((path === "/api/users" || path.startsWith("/api/user/")) && request.method === "GET") {
         return await handleUsers(request, env, db, headers, url);
