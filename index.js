@@ -106,11 +106,15 @@ server.listen(PORT, async () => {
     console.error("[Shopee Stock Sync] Không thể khởi tạo:", error);
   }
 
-  try {
-    startInventoryReservationReconciliationJob();
-    console.log("[Inventory Reservation Reconciliation] Khởi tạo thành công.");
-  } catch (error) {
-    console.error("[Inventory Reservation Reconciliation] Không thể khởi tạo:", error);
+  if (/^(1|true|yes|on)$/i.test(String(process.env.DISABLE_INVENTORY_RESERVATION_RECONCILIATION || "").trim())) {
+    console.log("[Inventory Reservation Reconciliation] Disabled on this backend; Cloudflare Worker owns this schedule.");
+  } else {
+    try {
+      startInventoryReservationReconciliationJob();
+      console.log("[Inventory Reservation Reconciliation] Khởi tạo thành công.");
+    } catch (error) {
+      console.error("[Inventory Reservation Reconciliation] Không thể khởi tạo:", error);
+    }
   }
 
   try {
