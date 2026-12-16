@@ -1510,6 +1510,72 @@ async function handleOrderReads(request, env, db, headers, url) {
     const totalCustomers=customers.length,totalPages=Math.ceil(totalCustomers/limit);
     return json({success:true,data:customers.slice((page-1)*limit,page*limit),pagination:{page,limit,totalCustomers,totalPages,hasMore:page<totalPages}},200,headers);
   }
+  if(request.method==="GET"&&path==="/api/orders/best-selling-products"){
+    const auth=await requireAdmin(request,env,db.collection("users"));
+    if(auth.error)return auth.error;
+    const page=Math.max(1,parseInt(url.searchParams.get("page"),10)||1);
+    const limit=Math.min(100,Math.max(1,parseInt(url.searchParams.get("limit"),10)||20));
+    const search=String(url.searchParams.get("search")||"").trim().slice(0,100);
+    const type=String(url.searchParams.get("type")||"").trim();
+    const categoryId=String(url.searchParams.get("categoryId")||"").trim();
+    const fromDate=String(url.searchParams.get("fromDate")||"").trim();
+    const toDate=String(url.searchParams.get("toDate")||"").trim();
+    const sortBy=url.searchParams.get("sortBy")==="revenue"?"revenue":"qty";
+    const validDate=/^\d{4}-\d{2}-\d{2}$/;
+    if((fromDate&&!validDate.test(fromDate))||(toDate&&!validDate.test(toDate)))return json({success:false,message:"Ngày phải có định dạng YYYY-MM-DD"},400,headers);
+    if(categoryId&&!ObjectId.isValid(categoryId))return json({success:false,message:"categoryId không hợp lệ"},400,headers);
+    const match={stockDeducted:true,status:{$ne:"cancelled"}};
+    if(fromDate||toDate){
+      match.created_at={};
+      if(fromDate){const d=new Date(fromDate+"T00:00:00+07:00");if(Number.isNaN(d.getTime()))return json({success:false,message:"Ngày bắt đầu không hợp lệ"},400,headers);match.created_at.$gte=d;}
+      if(toDate){const d=new Date(toDate+"T23:59:59.999+07:00");if(Number.isNaN(d.getTime()))return json({success:false,message:"Ngày kết thúc không hợp lệ"},400,headers);match.created_at.$lte=d;}
+    }
+    const numeric=field=>({$convert:{input:field,to:"double",onError:0,onNull:0}});
+    const pipeline=[
+      {$match:match},
+      {$unwind:"$items"},
+      {$match:{"items.productId":{$ne:null}}},
+      {$addFields:{itemQty:numeric("$items.qty"),itemRevenue:{$multiply:[numeric("$items.qty"),numeric("$items.price")]},itemVariantCode:{$ifNull:["$items.variantCode",""]},itemVariantName:{$ifNull:["$items.variantName",""]}}},
+      {$match:{itemQty:{$gt:0}}},
+      {$group:{
+        _id:{productId:"$items.productId",variantKey:{$cond:[{$ne:["$itemVariantCode",""]},{$concat:["CODE:","$itemVariantCode"]},{$concat:["NAME:","$itemVariantName"]}]},variantCode:"$itemVariantCode",variantName:"$itemVariantName"},
+        productTitle:{$last:"$items.productTitle"},productCode:{$last:"$items.productCode"},thumbnail:{$last:"$items.thumbnail"},
+        soldQty:{$sum:"$itemQty"},revenue:{$sum:"$itemRevenue"},orderIds:{$addToSet:"$_id"}
+      }},
+      {$group:{
+        _id:"$_id.productId",productTitle:{$last:"$productTitle"},productCode:{$last:"$productCode"},thumbnail:{$last:"$thumbnail"},
+        soldQty:{$sum:"$soldQty"},revenue:{$sum:"$revenue"},orderIdArrays:{$push:"$orderIds"},
+        variants:{$push:{variantCode:"$_id.variantCode",name:"$_id.variantName",soldQty:"$soldQty",revenue:"$revenue"}}
+      }},
+      {$addFields:{orderCount:{$size:{$reduce:{input:"$orderIdArrays",initialValue:[],in:{$setUnion:["$$value","$$this"]}}}}}},
+      {$lookup:{from:"products",localField:"_id",foreignField:"_id",as:"product"}},
+      {$unwind:{path:"$product",preserveNullAndEmptyArrays:true}},
+      {$addFields:{
+        productTitle:{$ifNull:["$product.title","$productTitle"]},productCode:{$ifNull:["$product.code","$productCode"]},
+        thumbnail:{$ifNull:["$product.thumbnail","$thumbnail"]},stockQty:{$ifNull:["$product.qty",0]},
+        type:"$product.type",categoryId:"$product.categoryId",
+        variants:{$map:{input:"$variants",as:"v",in:{
+          name:"$$v.name",variantCode:"$$v.variantCode",soldQty:"$$v.soldQty",revenue:"$$v.revenue",
+          stockQty:{$let:{vars:{matched:{$arrayElemAt:[{$filter:{input:{$ifNull:["$product.variants",[]]},as:"pv",cond:{$cond:[{$ne:["$$v.variantCode",""]},{$eq:["$$pv.variantCode","$$v.variantCode"]},{$eq:["$$pv.name","$$v.name"]}]}}},0]}},in:{$ifNull:["$$matched.qty",0]}}}
+        }}}
+      }},
+      ...(type?[{$match:{type}}]:[]),
+      ...(categoryId?[{$match:{categoryId:new ObjectId(categoryId)}}]:[]),
+      ...(search?[{$match:{$or:[{productTitle:{$regex:workerEscapeRegex(search),$options:"i"}},{productCode:{$regex:workerEscapeRegex(search),$options:"i"}}]}}]:[]),
+      {$project:{product:0,orderIdArrays:0}},
+      {$sort:{[sortBy==="revenue"?"revenue":"soldQty"]:-1,_id:1}},
+      {$facet:{
+        rows:[{$skip:(page-1)*limit},{$limit:limit}],
+        summary:[{$group:{_id:null,totalProducts:{$sum:1},totalSold:{$sum:"$soldQty"},totalRevenue:{$sum:"$revenue"}}}],
+        top10:[{$limit:10},{$project:{productTitle:1,productCode:1,soldQty:1,revenue:1}}]
+      }}
+    ];
+    const [result]=await db.collection("orders").aggregate(pipeline,{allowDiskUse:true}).toArray();
+    const summary=result?.summary?.[0]||{totalProducts:0,totalSold:0,totalRevenue:0};
+    delete summary._id;
+    return json({success:true,data:result?.rows||[],summary,top10:result?.top10||[],pagination:{page,limit,total:summary.totalProducts,totalPages:Math.ceil(summary.totalProducts/limit)}},200,headers);
+  }
+
   if(request.method==="GET"&&path==="/api/orders"){
     const page=Math.max(Number(url.searchParams.get("page"))||1,1),limit=Math.min(Number(url.searchParams.get("limit"))||20,100),search=String(url.searchParams.get("search")||"").trim(),status=String(url.searchParams.get("status")||"").trim(),fromDate=String(url.searchParams.get("fromDate")||"").trim(),toDate=String(url.searchParams.get("toDate")||"").trim();
     const filter={},phone=String(url.searchParams.get("phone")||"").trim();
