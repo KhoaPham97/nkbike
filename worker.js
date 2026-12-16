@@ -1852,6 +1852,55 @@ async function handleShopeeReturnsStockSyncRead(request,env,db,headers,url) {
 }
 
 
+
+
+async function handleTikTokReads(request,env,db,headers,url) {
+  const auth=await requireAdmin(request,env,db.collection("users"));if(auth.error)return auth.error;
+  const path=pathname(url),q=url.searchParams;
+  if(path==="/api/tiktok/shops") {
+    const shops=await db.collection("tiktokshops").find({status:"connected"}).project({authorizationId:0}).sort({shopName:1}).toArray();
+    return json({success:true,shops},200,headers);
+  }
+  if(path==="/api/tiktok/orders") {
+    const shopId=String(q.get("shopId")||""),page=Math.max(1,Number(q.get("page"))||1),limit=Math.min(100,Math.max(1,Number(q.get("limit"))||30)),filter={shopId};
+    const [orders,total]=await Promise.all([db.collection("tiktokorders").find(filter).sort({createTime:-1}).skip((page-1)*limit).limit(limit).toArray(),db.collection("tiktokorders").countDocuments(filter)]);
+    return json({success:true,orders,total,page,limit},200,headers);
+  }
+  if(path==="/api/tiktok/products") {
+    const shopId=String(q.get("shopId")||""),page=Math.max(1,Number(q.get("page"))||1),limit=Math.min(100,Math.max(1,Number(q.get("limit"))||30)),filter={shopId};
+    const [products,total]=await Promise.all([db.collection("tiktokproducts").find(filter).sort({title:1}).skip((page-1)*limit).limit(limit).toArray(),db.collection("tiktokproducts").countDocuments(filter)]);
+    return json({success:true,products,total,page,limit},200,headers);
+  }
+  if(path==="/api/tiktok/returns") {
+    const shopId=String(q.get("shopId")||""),rows=await db.collection("tiktokreturns").find({shopId}).sort({updatedAt:-1}).limit(100).toArray();
+    return json({success:true,returns:rows},200,headers);
+  }
+  if(path==="/api/tiktok/internal-products") {
+    const products=await db.collection("products").find({isVisible:{$ne:false}},{projection:{title:1,variants:1}}).sort({title:1}).limit(1000).toArray();
+    return json({success:true,products},200,headers);
+  }
+  if(path==="/api/tiktok/sku-mappings") {
+    const shopId=String(q.get("shopId")||""),mappings=await db.collection("tiktokskumappings").find({shopId}).toArray();
+    const ids=[...new Set(mappings.map(m=>String(m.internalProductId||"")).filter(ObjectId.isValid))].map(x=>new ObjectId(x));
+    const products=ids.length?await db.collection("products").find({_id:{$in:ids}},{projection:{title:1,variants:1}}).toArray():[];
+    const productMap=new Map(products.map(p=>[String(p._id),p]));
+    return json({success:true,mappings:mappings.map(m=>({...m,internalProductId:productMap.get(String(m.internalProductId))||null}))},200,headers);
+  }
+  if(path==="/api/tiktok/analytics") {
+    const shopId=String(q.get("shopId")||""),year=Number(q.get("year"))||new Date().getFullYear(),start=new Date(Date.UTC(year,0,1)),end=new Date(Date.UTC(year+1,0,1));
+    const [orders,returns]=await Promise.all([
+      db.collection("tiktokorders").find({shopId,createTime:{$gte:start,$lt:end}}).project({status:1,totalAmount:1,currency:1,createTime:1}).toArray(),
+      db.collection("tiktokreturns").countDocuments({shopId,updatedAt:{$gte:start,$lt:end}})
+    ]);
+    const completed=orders.filter(o=>o.status==="COMPLETED"),cancelled=orders.filter(o=>o.status==="CANCELLED");
+    const revenue=completed.reduce((s,o)=>s+(Number(o.totalAmount)||0),0);
+    const monthly=Array.from({length:12},(_,month)=>{const rows=completed.filter(o=>new Date(o.createTime).getUTCMonth()===month);return {month:month+1,revenue:rows.reduce((s,o)=>s+(Number(o.totalAmount)||0),0),orders:rows.length};});
+    return json({success:true,year,totalOrders:orders.length,completedOrders:completed.length,cancelledOrders:cancelled.length,returnCases:returns,revenue,monthly,source:"TikTok Shop synced order data"},200,headers);
+  }
+  return json({success:false,error:"API_NOT_MIGRATED",path},501,headers);
+}
+
+
 async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
   if (cronExpression !== "17 20 * * *") {
     console.warn("[Worker Cron] No handler registered for cron:", cronExpression);
