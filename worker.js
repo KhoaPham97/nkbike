@@ -596,7 +596,211 @@ async function handleProductReviews(request, db, headers, url, productId) {
   return json({ success: true, productId: String(product._id), summary: { total: stats.count, averageRating: Number((stats.averageRating || 0).toFixed(1)), breakdown: { 5: stats.five, 4: stats.four, 3: stats.three, 2: stats.two, 1: stats.one } }, pagination: { page, limit, total, totalPages: Math.ceil(total / limit), hasMore: (page - 1) * limit + data.length < total }, data }, 200, headers);
 }
 
+const ACTIVE_WEBSITE_ORDER_STATUSES = ["pending", "confirmed", "shipping"];
+const numberOf = (value) => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+};
+const cleanText = (value) => String(value || "").trim();
+const reservationVariantKey = (productId, code, name = "") => {
+  const normalizedCode = cleanText(code).toUpperCase();
+  if (normalizedCode) return productId + ":CODE:" + normalizedCode;
+  const normalizedName = cleanText(name).toLowerCase();
+  return normalizedName ? productId + ":NAME:" + normalizedName : productId + ":DEFAULT";
+};
+
+async function reconcileWorkerInventoryReservations(db) {
+  const locks = db.collection("inventory_reservation_locks");
+  const lockId = "global";
+  const owner = crypto.randomUUID();
+  const now = new Date();
+  const lockDoc = { _id: lockId, owner, expiresAt: new Date(now.getTime() + 2 * 60 * 60 * 1000) };
+
+  try {
+    try {
+      await locks.insertOne(lockDoc);
+    } catch (error) {
+      if (error?.code !== 11000) throw error;
+      const expired = await locks.deleteOne({ _id: lockId, expiresAt: { $lte: now } });
+      if (!expired.deletedCount) {
+        return { success: false, applied: false, blocked: true, locked: true, message: "Một tiến trình khác đang đối soát hàng giữ." };
+      }
+      await locks.insertOne(lockDoc);
+    }
+
+    const [products, websiteOrders, shopeeOrders] = await Promise.all([
+      db.collection("products").find({}, { projection: { _id: 1, title: 1, reservedQty: 1, variants: 1 } }).toArray(),
+      db.collection("orders").find({ status: { $in: ACTIVE_WEBSITE_ORDER_STATUSES }, stockReserved: true }, { projection: { _id: 1, code: 1, status: 1, stockReserved: 1, items: 1 } }).toArray(),
+      db.collection("shopeeorders").find({ "items.reservedQty": { $gt: 0 } }, { projection: { _id: 1, orderSn: 1, orderStatus: 1, items: 1 } }).toArray(),
+    ]);
+
+    const productMap = new Map(products.map((product) => [String(product._id), product]));
+    const websiteProductTotals = new Map();
+    const websiteVariantTotals = new Map();
+    const shopeeVariantTotals = new Map();
+    const batchReservationTotals = new Map();
+    const unmatched = [];
+    let websiteReservationLines = 0;
+    let shopeeReservationLines = 0;
+    let websiteReservationsWithoutBatchAllocation = 0;
+
+    for (const order of websiteOrders) {
+      for (const item of order.items || []) {
+        const productId = String(item.productId || "");
+        const qty = numberOf(item.qty);
+        if (!productId || !qty) continue;
+        websiteReservationLines += 1;
+        websiteProductTotals.set(productId, (websiteProductTotals.get(productId) || 0) + qty);
+        if (productMap.get(productId)?.variants?.length) {
+          const key = reservationVariantKey(productId, item.variantCode, item.variantName);
+          websiteVariantTotals.set(key, (websiteVariantTotals.get(key) || 0) + qty);
+        }
+        const allocations = Array.isArray(item.reservedBatchAllocations) ? item.reservedBatchAllocations : [];
+        const allocatedQty = allocations.reduce((sum, allocation) => sum + numberOf(allocation.qty), 0);
+        if (Math.abs(allocatedQty - qty) > 0.000001) websiteReservationsWithoutBatchAllocation += 1;
+        for (const allocation of allocations) {
+          const batchId = String(allocation.batchId || "");
+          const allocationQty = numberOf(allocation.qty);
+          if (!batchId || !allocationQty) continue;
+          batchReservationTotals.set(batchId, (batchReservationTotals.get(batchId) || 0) + allocationQty);
+        }
+      }
+    }
+
+    for (const order of shopeeOrders) {
+      for (const item of order.items || []) {
+        const qty = numberOf(item.reservedQty);
+        if (!qty) continue;
+        const productId = String(item.productId || "");
+        const variantCode = cleanText(item.variantCode);
+        if (!productId || !variantCode) {
+          unmatched.push({ source: "shopee", orderCode: order.orderSn, productId, variantCode, qty, reason: "Thiếu productId hoặc variantCode cho hàng đang giữ" });
+          continue;
+        }
+        const status = cleanText(order.orderStatus).toUpperCase();
+        if (status === "CANCELLED" || status === "COMPLETED") {
+          unmatched.push({ source: "shopee", orderCode: order.orderSn, productId, variantCode, qty, reason: "Đơn " + status + " vẫn còn reservedQty; cần xử lý trạng thái kho trước khi đối soát." });
+        }
+        const key = reservationVariantKey(productId, variantCode, item.variantName);
+        shopeeVariantTotals.set(key, (shopeeVariantTotals.get(key) || 0) + qty);
+        shopeeReservationLines += 1;
+      }
+    }
+
+    const shouldApply = unmatched.length === 0;
+    const changedProducts = [];
+    let variantsChanged = 0;
+    let productCountersChanged = 0;
+
+    for (const product of products) {
+      const productId = String(product._id);
+      const variants = Array.isArray(product.variants) ? product.variants : [];
+      const nextVariants = variants.map((variant) => {
+        const key = reservationVariantKey(productId, variant.variantCode, variant.name);
+        const nextReserved = (websiteVariantTotals.get(key) || 0) + (shopeeVariantTotals.get(key) || 0);
+        if (numberOf(variant.reservedQty) !== nextReserved) variantsChanged += 1;
+        return { ...variant, reservedQty: nextReserved };
+      });
+      const nextProductReserved = nextVariants.length
+        ? nextVariants.reduce((sum, variant) => sum + numberOf(variant.reservedQty), 0)
+        : websiteProductTotals.get(productId) || 0;
+      const productChanged = numberOf(product.reservedQty) !== nextProductReserved;
+      const changedVariantIndexes = nextVariants.map((variant, index) => ({
+        variant, index, changed: numberOf(variants[index]?.reservedQty) !== numberOf(variant.reservedQty),
+      })).filter((entry) => entry.changed);
+
+      if (productChanged) productCountersChanged += 1;
+      if (!productChanged && !changedVariantIndexes.length) continue;
+      changedProducts.push({ productId, title: product.title || "", oldProductReservedQty: numberOf(product.reservedQty), newProductReservedQty: nextProductReserved, changedVariants: changedVariantIndexes.length });
+
+      if (shouldApply) {
+        const update = { reservedQty: nextProductReserved, updated_at: new Date() };
+        const arrayFilters = [];
+        for (const entry of changedVariantIndexes) {
+          const identifier = "variant" + entry.index;
+          update["variants.$[" + identifier + "].reservedQty"] = numberOf(entry.variant.reservedQty);
+          const code = cleanText(entry.variant.variantCode);
+          if (code) arrayFilters.push({ [identifier + ".variantCode"]: code });
+          else arrayFilters.push({ [identifier + ".name"]: cleanText(entry.variant.name) });
+        }
+        await db.collection("products").updateOne({ _id: product._id }, { $set: update }, arrayFilters.length ? { arrayFilters } : {});
+      }
+    }
+
+    let batchesChanged = 0;
+    let batchesSkipped = false;
+    if (websiteReservationsWithoutBatchAllocation === 0) {
+      const batches = await db.collection("inventorybatches").find({ isActive: true }, { projection: { _id: 1, reservedQty: 1 } }).toArray();
+      const operations = [];
+      for (const batch of batches) {
+        const nextReserved = batchReservationTotals.get(String(batch._id)) || 0;
+        if (numberOf(batch.reservedQty) === nextReserved) continue;
+        batchesChanged += 1;
+        operations.push({ updateOne: { filter: { _id: batch._id }, update: { $set: { reservedQty: nextReserved } } } });
+      }
+      if (shouldApply && operations.length) await db.collection("inventorybatches").bulkWrite(operations, { ordered: false });
+    } else {
+      batchesSkipped = true;
+    }
+
+    return {
+      success: true, applied: shouldApply, blocked: unmatched.length > 0,
+      summary: {
+        productsScanned: products.length, productsChanged: changedProducts.length,
+        productCountersChanged, variantsChanged, activeWebsiteOrders: websiteOrders.length,
+        activeShopeeOrders: shopeeOrders.length, websiteReservationLines, shopeeReservationLines,
+        batchesChanged, batchesSkipped, websiteReservationsWithoutBatchAllocation,
+        unmatchedReservations: unmatched.length,
+      },
+      changes: changedProducts, unmatched,
+    };
+  } finally {
+    await locks.deleteOne({ _id: lockId, owner }).catch(() => {});
+  }
+}
+
+async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
+  if (cronExpression !== "17 20 * * *") {
+    console.warn("[Worker Cron] No handler registered for cron:", cronExpression);
+    return;
+  }
+  if (!env.MONGODB_URI) throw new Error("Missing MONGODB_URI for scheduled Worker");
+  const client = new MongoClient(env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
+  const startedAt = new Date();
+  const dayKey = new Date(scheduledTime).toISOString().slice(0, 10);
+  const runId = "inventory-reservation:" + dayKey;
+  try {
+    await client.connect();
+    const db = client.db("nhatkhang");
+    const runs = db.collection("worker_cron_runs");
+    await runs.updateOne(
+      { _id: runId },
+      { $set: { job: "inventory_reservation_reconciliation", status: "running", startedAt, scheduledTime: new Date(scheduledTime) }, $setOnInsert: { createdAt: startedAt } },
+      { upsert: true },
+    );
+    const result = await reconcileWorkerInventoryReservations(db);
+    await runs.updateOne(
+      { _id: runId },
+      { $set: { status: result.success ? (result.blocked ? "blocked" : "success") : "skipped", finishedAt: new Date(), durationMs: Date.now() - startedAt.getTime(), result } },
+    );
+    console.log("[Worker Cron] Inventory reservation reconciliation:", JSON.stringify(result.summary || result));
+  } catch (error) {
+    await client.db("nhatkhang").collection("worker_cron_runs").updateOne(
+      { _id: runId },
+      { $set: { status: "failed", finishedAt: new Date(), durationMs: Date.now() - startedAt.getTime(), error: error?.message || String(error) } },
+      { upsert: true },
+    ).catch(() => {});
+    console.error("[Worker Cron] Inventory reservation reconciliation failed:", error);
+    throw error;
+  } finally {
+    await client.close().catch(() => {});
+  }
+}
+
 export default {
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(runWorkerScheduledJob(env, controller.cron, controller.scheduledTime));
+  },
   async fetch(request, env) {
     const headers = corsHeaders(request);
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
