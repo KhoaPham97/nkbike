@@ -1672,10 +1672,10 @@ async function handleShopeeStockRead(request,env,db,headers,url) {
     return json({success:true,message:"Lấy lịch sử giao dịch kho Shopee thành công.",transactions:enriched,pagination:{page:currentPage,limit:pageLimit,total,totalPages:Math.ceil(total/pageLimit),hasNextPage:currentPage*pageLimit<total,hasPrevPage:currentPage>1},summary:summaryByKind},200,headers);
   }
   if(path==="/api/shopee/auto-stock/orders") {
-    const filter={orderStatus:"COMPLETED"},pageLimit=Math.min(500,Math.max(1,Number(q.get("limit"))||100)),currentPage=Math.max(1,Number(q.get("page"))||1);
-    const [rows,total]=await Promise.all([orders.find(filter).sort({createTime:-1,_id:-1}).skip((currentPage-1)*pageLimit).limit(pageLimit).toArray(),orders.countDocuments(filter)]);
+    const filter={orderStatus:"COMPLETED"},autoStockPageLimit=Math.min(500,Math.max(1,Number(q.get("limit"))||100)),currentPage=Math.max(1,Number(q.get("page"))||1);
+    const [rows,total]=await Promise.all([orders.find(filter).sort({createTime:-1,_id:-1}).skip((currentPage-1)*autoStockPageLimit).limit(autoStockPageLimit).toArray(),orders.countDocuments(filter)]);
     const data=rows.map(o=>({...{_id:o._id,shopId:o.shopId,orderSn:o.orderSn,orderStatus:o.orderStatus,status:o.orderStatus,stockStatus:o.stockStatus,stockDeducted:o.stockDeducted,shopName:o.shopName||"",createdAt:o.createTime||o.createdAt,updatedAt:o.updateTime||o.updatedAt,itemCount:o.items?.length||0,totalQty:(o.items||[]).reduce((s,i)=>s+Number(i.quantity||0),0),deductedQty:(o.items||[]).reduce((s,i)=>s+Number(i.deductedQty||0),0),items:o.items||[]}}));
-    return json({success:true,orders:data,pagination:{page:currentPage,limit:pageLimit,total,totalPages:Math.ceil(total/pageLimit)}},200,headers);
+    return json({success:true,orders:data,pagination:{page:currentPage,limit:autoStockPageLimit,total,totalPages:Math.ceil(total/autoStockPageLimit)}},200,headers);
   }
   if(path==="/api/shopee/auto-stock/history") {
     const historyLimit=Math.min(200,Math.max(1,Number(q.get("limit"))||50));
