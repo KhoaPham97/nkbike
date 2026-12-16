@@ -1933,6 +1933,101 @@ async function handleTikTokWrites(request,env,db,headers,url) {
 }
 
 
+
+
+function workerNormalizeCompatibleVehicles(value) {
+  const rows=Array.isArray(value)?value:typeof value==="string"?value.split(","):[];
+  return [...new Set(rows.map(x=>String(x||"").trim()).filter(Boolean))];
+}
+function workerNormalizeVariantNumber(value,fallback=0) {
+  const n=Number(value);return Number.isFinite(n)&&n>=0?n:fallback;
+}
+function workerNormalizePackageQuantity(value) {
+  const n=Number(value);return Number.isInteger(n)&&n>=1?n:1;
+}
+async function workerNextVariantCode(db) {
+  const counters=db.collection("system_counters");
+  await counters.updateOne({_id:"product_variant_code"},{$setOnInsert:{seq:10000}},{upsert:true});
+  const result=await counters.findOneAndUpdate({_id:"product_variant_code"},{$inc:{seq:1}},{returnDocument:"after"});
+  const seq=Number(result?.seq)||10001;
+  return {variantCode:"NK-"+seq,sku:"SKU-"+seq};
+}
+async function handleProductMutations(request,env,db,headers,url) {
+  const auth=await requireAdmin(request,env,db.collection("users"));if(auth.error)return auth.error;
+  const products=db.collection("products"),path=pathname(url);
+  if(path==="/api/products"&&request.method==="POST") {
+    const body=await request.json().catch(()=>null);
+    if(!body||!String(body.title||"").trim())return json({success:false,message:"Tên sản phẩm là bắt buộc."},400,headers);
+    const variants=[];
+    if(Array.isArray(body.variants))for(const item of body.variants) {
+      const codes=await workerNextVariantCode(db);
+      variants.push({name:String(item.name||"").trim(),...codes,price:String(item.price??"0"),defaultPrice:String(item.defaultPrice??"0"),unitCost:workerNormalizeVariantNumber(item.unitCost),weight:workerNormalizeVariantNumber(item.weight),qty:workerNormalizeVariantNumber(item.qty),reservedQty:0,packageQuantity:workerNormalizePackageQuantity(item.packageQuantity),thumbnail:String(item.thumbnail||""),image:String(item.image||"")});
+    }
+    const totalQty=variants.length?variants.reduce((s,v)=>s+v.qty,0):workerNormalizeVariantNumber(body.qty);
+    const now=new Date(),doc={title:String(body.title||"").trim(),price:String(body.price??"0"),rating:workerNormalizeVariantNumber(body.rating,5),shopeeItemId:String(body.shopeeItemId||"").trim(),shopeeShopId:String(body.shopeeShopId||"").trim(),originalPrice:String(body.originalPrice??"0"),thumbnail:String(body.thumbnail||""),images:Array.isArray(body.images)?body.images.filter(x=>typeof x==="string"):[],detail:String(body.detail||""),description:String(body.description||""),qty:totalQty,stock:String(totalQty),brand:String(body.brand||""),categoryId:ObjectId.isValid(String(body.categoryId||""))?new ObjectId(String(body.categoryId)):null,category:String(body.category||""),type:["1","2","3"].includes(String(body.type))?String(body.type):"1",compatibleVehicles:workerNormalizeCompatibleVehicles(body.compatibleVehicles),variants,isVisible:body.isVisible!==false,created_at:now,updated_at:now,reservedQty:0,soldQty:0};
+    const inserted=await products.insertOne(doc);
+    return json({success:true,message:"Thêm sản phẩm thành công",product:{...doc,_id:inserted.insertedId}},201,headers);
+  }
+  if(path==="/api/products"&&request.method==="PATCH") {
+    const body=await request.json().catch(()=>null),updates=Array.isArray(body)?body:[body];
+    if(!body||!updates.length||updates.some(x=>!x||typeof x!=="object"||Array.isArray(x)))return json({success:false,message:"Không có dữ liệu cập nhật"},400,headers);
+    const allowed=["title","images","detail","price","thumbnail","rating","shopeeItemId","shopeeShopId","originalPrice","categoryId","stock","brand","description","type","isVisible","compatibleVehicles"];
+    const results=[];
+    for(const item of updates) {
+      const id=String(item._id||item.id||"");if(!ObjectId.isValid(id))return json({success:false,message:"ID sản phẩm không hợp lệ."},400,headers);
+      const product=await products.findOne({_id:new ObjectId(id)});if(!product)return json({success:false,message:"Không tìm thấy sản phẩm: "+id},404,headers);
+      if(item.type!==undefined&&!["1","2","3"].includes(String(item.type)))return json({success:false,message:"Loại sản phẩm không hợp lệ"},400,headers);
+      const set={updated_at:new Date()};
+      for(const field of allowed)if(Object.prototype.hasOwnProperty.call(item,field)) {
+        if(field==="compatibleVehicles")set[field]=workerNormalizeCompatibleVehicles(item[field]);
+        else if(field==="categoryId")set[field]=ObjectId.isValid(String(item[field]||""))?new ObjectId(String(item[field])):null;
+        else set[field]=item[field];
+      }
+      if(Array.isArray(item.variants)) {
+        const oldVariants=product.variants||[],incoming=item.variants,used=new Set(),next=[];
+        const getText=v=>String(v??"").trim();
+        for(let index=0;index<incoming.length;index++) {
+          const v=incoming[index]||{},idValue=getText(v._id),code=getText(v.variantCode),sku=getText(v.sku),name=getText(v.name);
+          let oldIndex=-1;
+          if(idValue)oldIndex=oldVariants.findIndex((old,i)=>!used.has(i)&&getText(old._id)===idValue);
+          if(oldIndex<0&&code)oldIndex=oldVariants.findIndex((old,i)=>!used.has(i)&&getText(old.variantCode)===code);
+          if(oldIndex<0&&sku)oldIndex=oldVariants.findIndex((old,i)=>!used.has(i)&&getText(old.sku)===sku);
+          if(oldIndex<0&&name)oldIndex=oldVariants.findIndex((old,i)=>!used.has(i)&&getText(old.name)===name);
+          if(oldIndex<0&&oldVariants.length===incoming.length&&oldVariants[index]&&!used.has(index))oldIndex=index;
+          const old=oldIndex>=0?oldVariants[oldIndex]:null;if(oldIndex>=0)used.add(oldIndex);
+          const qty=workerNormalizeVariantNumber(v.qty,old?.qty??0),reservedQty=Number(old?.reservedQty||0);
+          if(qty<reservedQty)return json({success:false,message:"Variant "+String(v.name||old?.name||"")+" có "+reservedQty+" sản phẩm đang giữ chỗ. Không thể cập nhật tồn kho xuống "+qty+"."},409,headers);
+          let codes={};
+          if(old)codes={variantCode:old.variantCode||"",sku:old.sku||""};
+          else codes=await workerNextVariantCode(db);
+          if(codes.variantCode&&!codes.sku){const suffix=codes.variantCode.match(/(\d+)$/)?.[1];if(suffix)codes.sku="SKU-"+suffix;}
+          if(!codes.variantCode&&codes.sku){const suffix=codes.sku.match(/(\d+)$/)?.[1];if(suffix)codes.variantCode="NK-"+suffix;}
+          next.push({name:v.name??old?.name??"",...codes,price:v.price??old?.price??"0",defaultPrice:v.defaultPrice??old?.defaultPrice??"0",unitCost:workerNormalizeVariantNumber(v.unitCost,old?.unitCost??0),qty,reservedQty,weight:workerNormalizeVariantNumber(v.weight,old?.weight??0),packageQuantity:workerNormalizePackageQuantity(v.packageQuantity??old?.packageQuantity),thumbnail:v.thumbnail??old?.thumbnail??"",image:v.image??old?.image??""});
+        }
+        for(let i=0;i<oldVariants.length;i++)if(!used.has(i)&&Number(oldVariants[i].reservedQty||0)>0)return json({success:false,message:"Không thể xóa variant "+String(oldVariants[i].name||"")+" vì đang có "+oldVariants[i].reservedQty+" sản phẩm được giữ chỗ."},409,headers);
+        set.variants=next;set.qty=next.reduce((s,v)=>s+(Number(v.qty)||0),0);set.stock=String(set.qty);
+      }
+      const filter={_id:new ObjectId(id)};if(product.updated_at)filter.updated_at=product.updated_at;
+      const updated=await products.findOneAndUpdate(filter,{$set:set},{returnDocument:"after"});
+      if(!updated)return json({success:false,message:"Sản phẩm vừa được thay đổi ở nơi khác. Tải lại dữ liệu rồi thử lại."},409,headers);
+      results.push(updated);
+    }
+    return json({success:true,message:"Cập nhật sản phẩm thành công",products:results},200,headers);
+  }
+  const detail=path.match(/^\/api\/products\/([^/]+)$/);
+  if(detail&&request.method==="DELETE") {
+    if(!ObjectId.isValid(detail[1]))return json({success:false,message:"ID sản phẩm không hợp lệ."},400,headers);
+    const id=new ObjectId(detail[1]),product=await products.findOne({_id:id});
+    if(!product)return json({message:"Không tìm thấy sản phẩm"},404,headers);
+    const reserved=Number(product.reservedQty||0)+(product.variants||[]).reduce((s,v)=>s+(Number(v.reservedQty)||0),0);
+    if(reserved>0)return json({success:false,message:"Không thể xóa sản phẩm vì còn "+reserved+" sản phẩm đang được giữ chỗ."},409,headers);
+    await products.deleteOne({_id:id});
+    return json({message:"Xóa sản phẩm thành công",productId:detail[1]},200,headers);
+  }
+  return json({success:false,error:"API_NOT_MIGRATED",path},501,headers);
+}
+
+
 async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
   if (cronExpression !== "17 20 * * *") {
     console.warn("[Worker Cron] No handler registered for cron:", cronExpression);
@@ -2069,6 +2164,11 @@ export default {
       if ((path === "/api/users" || path.startsWith("/api/user/")) && request.method === "GET") {
         return await handleUsers(request, env, db, headers, url);
       }
+
+      if ((path === "/api/products" && ["POST","PATCH"].includes(request.method)) || (/^\/api\/products\/[^/]+$/.test(path) && request.method === "DELETE")) {
+        return await handleProductMutations(request, env, db, headers, url);
+      }
+
       if ((path === "/api/products" || path.startsWith("/api/products/") || path.startsWith("/api/product/")) && request.method === "GET") {
         const reviewMatch = path.match(/^\/api\/products\/([^/]+)\/reviews$/);
         if (reviewMatch) return await handleProductReviews(request, db, headers, url, reviewMatch[1]);
