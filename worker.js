@@ -1500,7 +1500,7 @@ async function handleShopeeReadManagement(request,env,db,headers,url) {
     return {success:true,data,pagination:{page,limit,total,totalPages:Math.ceil(total/limit)}};
   };
   if(path==="/api/shopee/shops"&&request.method==="GET") {
-    const data=await db.collection("shopeeshops").find({}).project({shopId:1,status:1,lastConnectedAt:1,lastRefreshedAt:1,createdAt:1,updatedAt:1,accessToken:0,refreshToken:0}).sort({createdAt:-1}).toArray();
+    const data=await db.collection("shopeeshops").find({}).project({shopId:1,status:1,lastConnectedAt:1,lastRefreshedAt:1,createdAt:1,updatedAt:1}).sort({createdAt:-1}).toArray();
     return json({success:true,data,total:data.length},200,headers);
   }
   if(path==="/api/shopee/management/sku-mappings"&&request.method==="GET") {
@@ -1584,7 +1584,7 @@ async function handleShopeeReadManagement(request,env,db,headers,url) {
       db.collection("shopeeordersyncruns").find({status:"running"}).project({shopResults:0}).sort({startedAt:-1}).limit(1).next(),
       db.collection("shopeeordersyncruns").find({status:{$ne:"running"}}).project({orders:0,shopResults:0}).sort({startedAt:-1}).limit(1).next()
     ]);
-    return json({success:true,intervalMinutes:5,timezone:"Asia/Ho_Chi_Minh",backgroundJobsEnabled:env.DISABLE_BACKGROUND_JOBS!=="true",running,latest},200,headers);
+    return json({success:true,intervalMinutes:5,timezone:"Asia/Ho_Chi_Minh",backgroundJobsEnabled:/^(1|true|yes|on)$/i.test(String(env.ENABLE_BACKGROUND_JOBS||"").trim()),running,latest},200,headers);
   }
   if(path==="/api/shopee/sync-runs/history"&&request.method==="GET") {
     const historyLimit=Math.min(50,Math.max(1,Number(q.get("limit"))||20));
