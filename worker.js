@@ -1602,6 +1602,102 @@ async function handleShopeeReadManagement(request,env,db,headers,url) {
 }
 
 
+
+
+async function handleShopeeStockRead(request,env,db,headers,url) {
+  const auth=await requireAdmin(request,env,db.collection("users"));if(auth.error)return auth.error;
+  const path=pathname(url),q=url.searchParams;
+  const page=Math.max(1,Number(q.get("page"))||1),limit=Math.min(100,Math.max(1,Number(q.get("limit"))||30)),skip=(page-1)*limit;
+  const orders=db.collection("shopeeorders"),transactions=db.collection("shopeestocktransactions");
+  if(path==="/api/shopee/stock/summary") {
+    const filter={},tf={};if(q.get("shopId")){filter.shopId=String(q.get("shopId")).trim();tf.shopId=filter.shopId;}
+    const [total,ready,deducted,partial,pending,unmapped,blocked,cancelled,totalTransactions]=await Promise.all([
+      orders.countDocuments(filter),orders.countDocuments({...filter,stockStatus:"ready"}),orders.countDocuments({...filter,stockStatus:"deducted"}),
+      orders.countDocuments({...filter,stockStatus:"partially_deducted"}),orders.countDocuments({...filter,stockStatus:"pending"}),
+      orders.countDocuments({...filter,stockStatus:"unmapped"}),orders.countDocuments({...filter,stockStatus:"blocked"}),
+      orders.countDocuments({...filter,orderStatus:"CANCELLED"}),transactions.countDocuments(tf)
+    ]);
+    return json({success:true,data:{totalOrders:total,readyOrders:ready,deductedOrders:deducted,partiallyDeductedOrders:partial,pendingOrders:pending,unmappedOrders:unmapped,blockedOrders:blocked,cancelledOrders:cancelled,totalTransactions}},200,headers);
+  }
+  if(path==="/api/shopee/stock/pending-orders") {
+    const filter={orderStatus:{$nin:["CANCELLED","IN_CANCEL"]},stockStatus:{$ne:"deducted"}};
+    if(q.get("shopId"))filter.shopId=String(q.get("shopId")).trim();
+    if(q.get("orderStatus"))filter.orderStatus=String(q.get("orderStatus")).trim().toUpperCase();
+    if(q.get("stockStatus"))filter.stockStatus=String(q.get("stockStatus")).trim();
+    const search=String(q.get("search")||q.get("keyword")||"").trim();
+    if(search){const rx={$regex:workerEscapeRegex(search),$options:"i"};filter.$and=[{$or:[{orderSn:rx},{buyerUsername:rx},{recipientName:rx},{customerName:rx}]}];}
+    const [data,total]=await Promise.all([orders.find(filter).sort({updateTime:-1,createdAt:-1}).skip(skip).limit(limit).toArray(),orders.countDocuments(filter)]);
+    return json({success:true,data,pagination:{page,limit,total,totalPages:Math.ceil(total/limit)}},200,headers);
+  }
+  const stockOrder=path.match(/^\/api\/shopee\/stock\/orders\/([^/]+)$/);
+  const stockHistory=path.match(/^\/api\/shopee\/orders\/([^/]+)\/stock\/history$/);
+  if(stockOrder||stockHistory) {
+    const orderSn=decodeURIComponent((stockOrder||stockHistory)[1]),shopId=String(q.get("shopId")||"").trim(),filter={orderSn};
+    if(shopId)filter.shopId=shopId;
+    const order=await orders.findOne(filter);
+    if(!order)return json({success:false,message:"Không tìm thấy đơn Shopee."},404,headers);
+    const rows=await transactions.find({shopId:order.shopId,orderSn:order.orderSn}).sort({createdAt:1,_id:1}).toArray();
+    if(stockHistory)return json({success:true,data:{orderSn:order.orderSn,shopId:order.shopId,orderStatus:order.orderStatus,stockStatus:order.stockStatus||"pending",stockDeducted:Boolean(order.stockDeducted),returnedQty:Number(order.returnedQty)||0,returnReceived:Boolean(order.returnReceived),deductedAt:order.stockDeductedAt||null,transactions:rows}},200,headers);
+    return json({success:true,data:{order,stock:{stockStatus:order.stockStatus||"pending",stockDeducted:Boolean(order.stockDeducted),returnReceived:Boolean(order.returnReceived),reservedAt:order.stockReservedAt||null,deductedAt:order.stockDeductedAt||null,releasedAt:order.stockReleasedAt||null,returnedAt:order.stockReturnedAt||null,returnedQty:Number(order.returnedQty)||0},transactions:rows}},200,headers);
+  }
+  if(path==="/api/shopee/stock/transactions") {
+    const shopId=String(q.get("shopId")||"").trim();if(!shopId)return json({success:false,message:"Vui lòng chọn shop Shopee."},400,headers);
+    const filter={shopId};
+    if(q.get("orderSn"))filter.orderSn={$regex:workerEscapeRegex(q.get("orderSn").trim()),$options:"i"};
+    if(q.get("kind"))filter.kind=String(q.get("kind")).trim();
+    if(q.get("status"))filter.status=String(q.get("status")).trim();
+    if(q.get("from")||q.get("to")) {
+      filter.createdAt={};
+      if(q.get("from")){const d=new Date(q.get("from"));if(Number.isNaN(d.getTime()))return json({success:false,message:"Ngày bắt đầu không hợp lệ."},400,headers);filter.createdAt.$gte=d;}
+      if(q.get("to")){const d=new Date(q.get("to"));if(Number.isNaN(d.getTime()))return json({success:false,message:"Ngày kết thúc không hợp lệ."},400,headers);if(/^\d{4}-\d{2}-\d{2}$/.test(q.get("to")))d.setHours(23,59,59,999);filter.createdAt.$lte=d;}
+    }
+    const [tx,total,summary]=await Promise.all([transactions.find(filter).sort({createdAt:-1,_id:-1}).skip(skip).limit(Math.min(100,Math.max(1,Number(q.get("limit"))||50))).toArray(),transactions.countDocuments(filter),transactions.aggregate([{$match:filter},{$group:{_id:"$kind",count:{$sum:1},totalQty:{$sum:{$ifNull:["$totalQty",0]}}}}]).toArray()]);
+    const orderSns=[...new Set(tx.map(t=>String(t.orderSn||"").trim()).filter(Boolean))];
+    const savedOrders=orderSns.length?await orders.find({shopId,orderSn:{$in:orderSns}}).toArray():[];
+    const orderMap=new Map(savedOrders.map(o=>[String(o.shopId)+"_"+String(o.orderSn),o]));
+    const productIds=new Set();
+    for(const o of savedOrders)for(const item of o.items||[])if(item.productId)productIds.add(String(item.productId));
+    for(const t of tx)for(const a of t.allocations||[])if(a.productId)productIds.add(String(a.productId));
+    const ids=[...productIds].filter(ObjectId.isValid).map(x=>new ObjectId(x));
+    const products=ids.length?await db.collection("products").find({_id:{$in:ids}},{projection:{title:1,code:1}}).toArray():[];
+    const productMap=new Map(products.map(p=>[String(p._id),p]));
+    const enriched=tx.map(t=>{
+      const order=orderMap.get(String(t.shopId||shopId)+"_"+String(t.orderSn||""));
+      const orderInfo=order?{shopId:order.shopId,orderSn:order.orderSn,orderStatus:order.orderStatus||"",buyerUsername:order.buyerUsername||"",recipientName:order.recipientName||"",recipientPhone:order.recipientPhone||"",recipientAddress:order.recipientAddress||"",paymentMethod:order.paymentMethod||"",totalAmount:Number(order.totalAmount)||0,shippingCarrier:order.shippingCarrier||"",createTime:order.createTime||null,updateTime:order.updateTime||null,stockStatus:order.stockStatus||"pending",stockDeducted:Boolean(order.stockDeducted),stockReservedAt:order.stockReservedAt||null,stockDeductedAt:order.stockDeductedAt||null,stockReleasedAt:order.stockReleasedAt||null,stockReturnedAt:order.stockReturnedAt||null,returnedQty:Number(order.returnedQty)||0,returnReceived:Boolean(order.returnReceived),items:(order.items||[]).map(i=>{const p=productMap.get(String(i.productId||""));return {itemName:i.itemName||"",modelName:i.modelName||"",itemSku:i.itemSku||"",variationSku:i.variationSku||"",productId:i.productId||null,productTitle:p?.title||"",productCode:p?.code||"",variantCode:i.variantCode||"",variantName:i.variantName||"",mappingStatus:i.mappingStatus||"unmapped",allowStockDeduction:i.allowStockDeduction===true,quantity:Number(i.quantity)||0,quantityMultiplier:Number(i.quantityMultiplier)||1,unitPrice:Number(i.unitPrice)||0,totalPrice:Number(i.totalPrice)||0,reservedQty:Number(i.reservedQty)||0,deductedQty:Number(i.deductedQty)||0,returnedQty:Number(i.returnedQty)||0};})}:null;
+      const allocations=(t.allocations||[]).map(a=>{const p=productMap.get(String(a.productId||""));return {...a,productTitle:p?.title||"",productCode:p?.code||""};});
+      return {...t,allocations,orderInfo};
+    });
+    const summaryByKind={};for(const row of summary)summaryByKind[row._id||"unknown"]={count:row.count,totalQty:row.totalQty};
+    const pageLimit=Math.min(100,Math.max(1,Number(q.get("limit"))||50));
+    return json({success:true,message:"Lấy lịch sử giao dịch kho Shopee thành công.",transactions:enriched,pagination:{page:Math.max(1,Number(q.get("page"))||1),limit:pageLimit,total,totalPages:Math.ceil(total/pageLimit),hasNextPage:page*pageLimit<total,hasPrevPage:page>1},summary:summaryByKind},200,headers);
+  }
+  if(path==="/api/shopee/auto-stock/orders") {
+    const filter={orderStatus:"COMPLETED"},pageLimit=Math.min(500,Math.max(1,Number(q.get("limit"))||100)),currentPage=Math.max(1,Number(q.get("page"))||1);
+    const [rows,total]=await Promise.all([orders.find(filter).sort({createTime:-1,_id:-1}).skip((currentPage-1)*pageLimit).limit(pageLimit).toArray(),orders.countDocuments(filter)]);
+    const data=rows.map(o=>({...{_id:o._id,shopId:o.shopId,orderSn:o.orderSn,orderStatus:o.orderStatus,status:o.orderStatus,stockStatus:o.stockStatus,stockDeducted:o.stockDeducted,shopName:o.shopName||"",createdAt:o.createTime||o.createdAt,updatedAt:o.updateTime||o.updatedAt,itemCount:o.items?.length||0,totalQty:(o.items||[]).reduce((s,i)=>s+Number(i.quantity||0),0),deductedQty:(o.items||[]).reduce((s,i)=>s+Number(i.deductedQty||0),0),items:o.items||[]}}));
+    return json({success:true,orders:data,pagination:{page:currentPage,limit:pageLimit,total,totalPages:Math.ceil(total/pageLimit)}},200,headers);
+  }
+  if(path==="/api/shopee/auto-stock/history") {
+    const historyLimit=Math.min(200,Math.max(1,Number(q.get("limit"))||50));
+    const history=await db.collection("shopeeautostockjoblogs").find({}).sort({startedAt:-1}).limit(historyLimit).toArray();
+    const formatted=history.map(job=>({...job,results:(Array.isArray(job.results)?job.results:[]).map(item=>({...item,shopId:item.shopId||"",orderSn:item.orderSn||"",status:item.status||"unknown",stockStatus:item.stockStatus||"pending",message:item.message||"",processedAt:item.processedAt||null})),resultCount:(job.results||[]).length}));
+    return json({success:true,total:formatted.length,history:formatted},200,headers);
+  }
+  if(path==="/api/shopee/auto-stock/settings") {
+    const collection=db.collection("shopeeautostocksettings");
+    let settings=await collection.findOne({_id:"SHOPEE_AUTO_STOCK"});
+    if(!settings){const created={_id:"SHOPEE_AUTO_STOCK",enabled:false,intervalMinutes:5,batchSize:100,lastRunAt:null};await collection.updateOne({_id:"SHOPEE_AUTO_STOCK"},{$setOnInsert:created},{upsert:true});settings=await collection.findOne({_id:"SHOPEE_AUTO_STOCK"});}
+    return json({success:true,settings},200,headers);
+  }
+  if(path==="/api/shopee/rawdata-backfill/status") {
+    const shopId=String(q.get("shopId")||"").trim();if(!shopId)return json({success:false,message:"Thiếu shopId."},400,headers);
+    const progress=await db.collection("shopeerawdatabackfills").findOne({shopId});
+    return json({success:true,progress:progress||null},200,headers);
+  }
+  return json({success:false,error:"API_NOT_MIGRATED",path},501,headers);
+}
+
+
 async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
   if (cronExpression !== "17 20 * * *") {
     console.warn("[Worker Cron] No handler registered for cron:", cronExpression);
