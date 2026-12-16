@@ -1901,6 +1901,38 @@ async function handleTikTokReads(request,env,db,headers,url) {
 }
 
 
+
+
+async function handleTikTokWrites(request,env,db,headers,url) {
+  const auth=await requireAdmin(request,env,db.collection("users"));if(auth.error)return auth.error;
+  const path=pathname(url);
+  const disconnect=path.match(/^\/api\/tiktok\/shops\/([^/]+)$/);
+  if(disconnect&&request.method==="DELETE") {
+    const shopId=decodeURIComponent(disconnect[1]);
+    await db.collection("tiktokshops").updateOne({shopId},{$set:{status:"disconnected"}});
+    return json({success:true},200,headers);
+  }
+  if(path==="/api/tiktok/sku-mappings"&&request.method==="POST") {
+    const body=await request.json().catch(()=>null);
+    if(!body||!body.shopId||!body.skuId||!body.internalProductId||!body.variantCode||!body.productId)
+      return json({success:false,message:"Thiếu shop, sản phẩm TikTok, SKU hoặc biến thể kho."},400,headers);
+    if(!ObjectId.isValid(String(body.internalProductId)))
+      return json({success:false,message:"internalProductId không hợp lệ."},400,headers);
+    const product=await db.collection("products").findOne({_id:new ObjectId(String(body.internalProductId))},{projection:{variants:1}});
+    if(!product)return json({success:false,message:"Không tìm thấy sản phẩm nội bộ."},404,headers);
+    const variant=(product.variants||[]).find(v=>String(v.variantCode||"")===String(body.variantCode));
+    if(!variant)return json({success:false,message:"Không tìm thấy biến thể theo variantCode."},400,headers);
+    const multiplier=Number(body.quantityMultiplier??1);
+    if(!Number.isFinite(multiplier)||multiplier<1)return json({success:false,message:"quantityMultiplier phải từ 1 trở lên."},400,headers);
+    const filter={shopId:String(body.shopId),skuId:String(body.skuId)};
+    const update={$set:{...filter,productId:String(body.productId),sellerSku:String(body.sellerSku||""),internalProductId:new ObjectId(String(body.internalProductId)),variantCode:String(body.variantCode),quantityMultiplier:Math.max(1,multiplier),allowStockSync:Boolean(body.allowStockSync),warehouseId:String(body.warehouseId||""),isActive:body.isActive!==false,updatedAt:new Date()},$setOnInsert:{createdAt:new Date()}};
+    const mapping=await db.collection("tiktokskumappings").findOneAndUpdate(filter,update,{upsert:true,returnDocument:"after"});
+    return json({success:true,mapping},200,headers);
+  }
+  return json({success:false,error:"API_NOT_MIGRATED",path},501,headers);
+}
+
+
 async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
   if (cronExpression !== "17 20 * * *") {
     console.warn("[Worker Cron] No handler registered for cron:", cronExpression);
