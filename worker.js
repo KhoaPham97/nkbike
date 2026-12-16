@@ -1651,7 +1651,7 @@ async function handleShopeeStockRead(request,env,db,headers,url) {
       if(q.get("from")){const d=new Date(q.get("from"));if(Number.isNaN(d.getTime()))return json({success:false,message:"Ngày bắt đầu không hợp lệ."},400,headers);filter.createdAt.$gte=d;}
       if(q.get("to")){const d=new Date(q.get("to"));if(Number.isNaN(d.getTime()))return json({success:false,message:"Ngày kết thúc không hợp lệ."},400,headers);if(/^\d{4}-\d{2}-\d{2}$/.test(q.get("to")))d.setHours(23,59,59,999);filter.createdAt.$lte=d;}
     }
-    const [tx,total,summary]=await Promise.all([transactions.find(filter).sort({createdAt:-1,_id:-1}).skip(skip).limit(Math.min(100,Math.max(1,Number(q.get("limit"))||50))).toArray(),transactions.countDocuments(filter),transactions.aggregate([{$match:filter},{$group:{_id:"$kind",count:{$sum:1},totalQty:{$sum:{$ifNull:["$totalQty",0]}}}}]).toArray()]);
+    const pageLimit=Math.min(100,Math.max(1,Number(q.get("limit"))||50)),currentPage=Math.max(1,Number(q.get("page"))||1);\n    const [tx,total,summary]=await Promise.all([transactions.find(filter).sort({createdAt:-1,_id:-1}).skip((currentPage-1)*pageLimit).limit(pageLimit).toArray(),transactions.countDocuments(filter),transactions.aggregate([{$match:filter},{$group:{_id:"$kind",count:{$sum:1},totalQty:{$sum:{$ifNull:["$totalQty",0]}}}}]).toArray()]);
     const orderSns=[...new Set(tx.map(t=>String(t.orderSn||"").trim()).filter(Boolean))];
     const savedOrders=orderSns.length?await orders.find({shopId,orderSn:{$in:orderSns}}).toArray():[];
     const orderMap=new Map(savedOrders.map(o=>[String(o.shopId)+"_"+String(o.orderSn),o]));
