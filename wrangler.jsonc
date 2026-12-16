@@ -4,9 +4,6 @@
   "main": "worker.js",
   "compatibility_date": "2026-12-16",
   "workers_dev": true,
-  "vars": {
-    "ORIGIN_API_BASE": "https://nkbike.onrender.com"
-  },
   "observability": {
     "enabled": true
   }
