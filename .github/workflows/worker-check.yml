@@ -10,7 +10,7 @@ on:
       - "package-lock.json"
       - ".github/workflows/worker-check.yml"
   push:
-    branches: [cloudflare-standalone-migration]
+    branches: [cloudflare-standalone-migration, feat/worker-users-products-read]
 
 permissions:
   contents: read
@@ -37,7 +37,7 @@ jobs:
 
   deploy-staging:
     name: Deploy and smoke-test staging
-    if: github.event_name == 'push' && github.ref == 'refs/heads/cloudflare-standalone-migration'
+    if: github.event_name == 'push' && contains(fromJSON('["refs/heads/cloudflare-standalone-migration","refs/heads/feat/worker-users-products-read"]'), github.ref)
     needs: build
     runs-on: ubuntu-latest
     environment: staging

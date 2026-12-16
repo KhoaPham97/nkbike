@@ -418,6 +418,184 @@ async function handleCategories(request, env, db, headers, url) {
   return json({ success: false, message: "Method not allowed" }, 405, headers);
 }
 
+
+async function authenticateUser(request, env, db, headers) {
+  const authorization = request.headers.get("Authorization") || "";
+  if (!authorization.startsWith("Bearer ")) return { error: json({ success: false, message: "Missing Authorization Bearer token" }, 401, headers) };
+  if (!env.JWT_SECRET) return { error: json({ success: false, message: "Worker chưa cấu hình JWT_SECRET" }, 503, headers) };
+  const token = authorization.slice(7).trim();
+  const payload = await verifyJwt(token, env.JWT_SECRET);
+  if (!payload?.id || !ObjectId.isValid(payload.id)) return { error: json({ success: false, message: "Unauthorized" }, 401, headers) };
+  const user = await db.collection("users").findOne({ _id: new ObjectId(payload.id), "tokens.token": token });
+  if (!user) return { error: json({ success: false, message: "User not logged in" }, 401, headers) };
+  return { user, token, payload };
+}
+
+function escapeRegex(value) {
+  const special = ".*+?^$()|[]{}" + String.fromCharCode(92);
+  return Array.from(String(value), (char) =>
+    special.includes(char) ? String.fromCharCode(92) + char : char
+  ).join("");
+}
+
+async function handleUsers(request, env, db, headers, url) {
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  const auth = await authenticateUser(request, env, db, headers);
+  if (auth.error) return auth.error;
+  const users = db.collection("users");
+  if (path === "/api/users" && request.method === "GET") {
+    if (String(auth.user.role || "") !== "admin") return json({ error: "admin access only" }, 401, headers);
+    const page = Math.max(1, Number(url.searchParams.get("pageNumber")) || 1);
+    const keyword = String(url.searchParams.get("keyword") || "").trim().slice(0, 100);
+    const filter = keyword ? { $or: ["username", "memberShip", "role"].map((field) => ({ [field]: { $regex: escapeRegex(keyword), $options: "i" } })) } : {};
+    const pageSize = 4;
+    const [count, rows] = await Promise.all([
+      users.countDocuments(filter),
+      users.find(filter, { projection: { password: 0, tokens: 0 } }).sort({ createdAt: -1 }).skip(pageSize * (page - 1)).limit(pageSize).toArray(),
+    ]);
+    return json({ users: rows, page, pages: Math.ceil(count / pageSize) }, 200, headers);
+  }
+  const match = path.match(/^\/api\/user\/([^/]+)(?:\/(orders|admin))?$/);
+  if (!match || !ObjectId.isValid(match[1])) return json({ message: "Không tìm thấy user" }, 404, headers);
+  const userId = match[1], sub = match[2] || "";
+  const isAdmin = String(auth.user.role || "") === "admin";
+  if (sub === "admin" && !isAdmin) return json({ error: "admin access only" }, 401, headers);
+  if (String(auth.user._id) !== userId && !isAdmin) return json({ success: false, message: "Forbidden" }, 403, headers);
+  if (sub === "orders" && request.method === "GET") {
+    const orders = await db.collection("orders").find({ "user.userId": userId }).sort({ createdAt: -1 }).limit(10).toArray();
+    return json(orders, 200, headers);
+  }
+  if (request.method !== "GET") return json({ success: false, message: "Method not allowed" }, 405, headers);
+  const user = await users.findOne({ _id: new ObjectId(userId) });
+  if (!user) return json({ message: "Could not find user" }, 404, headers);
+  const safe = { ...user }; delete safe.password; delete safe.tokens; delete safe.location;
+  if (sub === "admin") return json(safe, 200, headers);
+  return json({
+    _id: user._id, name: user.name, surname: user.surname, username: user.username,
+    email: user.email, address1: user.address1, address2: user.address2,
+    country: user.country, city: user.city, role: user.role, memberShip: user.memberShip,
+    language: user.language, orderHistory: user.orderHistory, contactNum: user.contactNum, token: auth.token,
+  }, 200, headers);
+}
+
+async function handleProductList(request, env, db, headers, url) {
+  const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
+  const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 40));
+  const type = String(url.searchParams.get("type") || "");
+  const search = String(url.searchParams.get("search") || "").trim().slice(0, 100);
+  const vehicle = String(url.searchParams.get("compatibleVehicle") || "").trim().slice(0, 100);
+  const authorization = request.headers.get("Authorization") || "";
+  let payload = null;
+  if (authorization.startsWith("Bearer ") && env.JWT_SECRET) payload = await verifyJwt(authorization.slice(7).trim(), env.JWT_SECRET);
+  const filter = {};
+  if (type && type !== "all") filter.type = type;
+  if (payload?.role !== "admin") filter.isVisible = { $ne: false };
+  if (search) {
+    const regex = { $regex: escapeRegex(search), $options: "i" };
+    filter.$or = [{ title: regex }, { brand: regex }, { code: regex }];
+  }
+  if (vehicle) filter.compatibleVehicles = { $regex: "^" + escapeRegex(vehicle) + "$", $options: "i" };
+  const products = db.collection("products");
+  const [total, rows] = await Promise.all([
+    products.countDocuments(filter),
+    products.aggregate([
+      { $match: filter },
+      { $addFields: { _workerQty: { $convert: { input: "$qty", to: "double", onError: 0, onNull: 0 } } } },
+      { $addFields: { _workerInStock: { $cond: [{ $gt: ["$_workerQty", 0] }, 1, 0] } } },
+      { $sort: { _workerInStock: -1, title: 1 } },
+      { $skip: (page - 1) * limit }, { $limit: limit },
+      { $project: { _workerQty: 0, _workerInStock: 0 } },
+    ]).toArray(),
+  ]);
+  const ids = rows.map((p) => p._id);
+  const [shopeeOrders, websiteOrders, batches] = ids.length ? await Promise.all([
+    db.collection("shopeeorders").find({ "items.productId": { $in: ids }, "items.reservedQty": { $gt: 0 } }, { projection: { items: 1 } }).toArray(),
+    db.collection("orders").find({ "items.productId": { $in: ids }, status: { $in: ["pending", "confirmed", "shipping"] }, stockReserved: true }, { projection: { items: 1 } }).toArray(),
+    db.collection("inventorybatches").find({ productId: { $in: ids }, isActive: true }, { projection: { productId: 1, variantCode: 1, variantName: 1, remainingQty: 1 } }).toArray(),
+  ]) : [[], [], []];
+  const batchCode = new Map(), batchName = new Map(), batchProduct = new Map();
+  for (const b of batches) {
+    const pid = String(b.productId), code = String(b.variantCode || "").trim(), name = String(b.variantName || "").trim().toLowerCase();
+    const map = code ? batchCode : name ? batchName : batchProduct, key = code ? pid + ":" + code : name ? pid + ":" + name : pid;
+    const v = map.get(key) || { physicalQty: 0 }; v.physicalQty += Math.max(0, Number(b.remainingQty) || 0); map.set(key, v);
+  }
+  const heldWebsiteCode = new Map(), heldWebsiteName = new Map(), heldWebsiteProduct = new Map();
+  for (const order of websiteOrders) for (const item of order.items || []) {
+    if (!item.productId) continue;
+    const pid = String(item.productId), code = String(item.variantCode || "").trim(), name = String(item.variantName || "").trim().toLowerCase();
+    const map = code ? heldWebsiteCode : name ? heldWebsiteName : heldWebsiteProduct, key = code ? pid + ":" + code : name ? pid + ":" + name : pid;
+    map.set(key, (map.get(key) || 0) + Math.max(0, Number(item.qty) || 0));
+  }
+  const heldShopeeCode = new Map(), heldShopeeProduct = new Map();
+  for (const order of shopeeOrders) for (const item of order.items || []) {
+    if (!item.productId) continue;
+    const pid = String(item.productId), code = String(item.variantCode || "").trim();
+    const map = code ? heldShopeeCode : heldShopeeProduct, key = code ? pid + ":" + code : pid;
+    map.set(key, (map.get(key) || 0) + Math.max(0, Number(item.reservedQty) || 0));
+  }
+  const result = rows.map((p) => {
+    const pid = String(p._id), variants = Array.isArray(p.variants) ? p.variants : [];
+    if (variants.length) {
+      const next = variants.map((v) => {
+        const code = String(v.variantCode || "").trim(), name = String(v.name || "").trim().toLowerCase();
+        const coded = code ? batchCode.get(pid + ":" + code) : null, legacy = name ? batchName.get(pid + ":" + name) : null;
+        const physical = coded || legacy ? (coded?.physicalQty || 0) + (legacy?.physicalQty || 0) : Math.max(0, Number(v.qty) || 0);
+        const websiteHeld = code ? heldWebsiteCode.get(pid + ":" + code) || 0 : heldWebsiteName.get(pid + ":" + name) || 0;
+        const shopeeHeld = code ? heldShopeeCode.get(pid + ":" + code) || 0 : heldShopeeProduct.get(pid) || 0;
+        return { ...v, availableQty: Math.max(0, physical - websiteHeld - shopeeHeld) };
+      });
+      return { ...p, variants: next, availableQty: next.reduce((sum, v) => sum + v.availableQty, 0) };
+    }
+    const batch = batchProduct.get(pid), physical = batch ? batch.physicalQty : Math.max(0, Number(p.qty) || 0);
+    return { ...p, availableQty: Math.max(0, physical - (heldWebsiteProduct.get(pid) || 0) - (heldShopeeProduct.get(pid) || 0)) };
+  });
+  const totalPages = Math.ceil(total / limit);
+  return json({ products: result, pagination: { page, limit, total, totalPages, hasMore: page < totalPages } }, 200, headers);
+}
+
+async function handleProducts(request, env, db, headers, url) {
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  if (path === "/api/products" && request.method === "GET") return handleProductList(request, env, db, headers, url);
+  if (path === "/api/products/top-selling" && request.method === "GET") {
+    const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 30));
+    const rows = await db.collection("products").find({ soldQty: { $gt: 0 } }).sort({ soldQty: -1, updated_at: -1 }).limit(limit).toArray();
+    const products = rows.map((p) => { const soldQty = Number(p.soldQty || 0); return { ...p, soldQty, soldCount: soldQty, revenue: soldQty * Number(p.price || 0) }; });
+    return json({ success: true, total: products.length, products }, 200, headers);
+  }
+  const categoryMatch = path.match(/^\/api\/products\/category\/([^/]+)$/);
+  if (categoryMatch && request.method === "GET") {
+    if (!ObjectId.isValid(categoryMatch[1])) return json({ products: [] }, 200, headers);
+    const rows = await db.collection("products").find({ categoryId: new ObjectId(categoryMatch[1]) }).toArray();
+    return json({ products: rows }, 200, headers);
+  }
+  const idMatch = path.match(/^\/api\/product\/([^/]+)$/);
+  if (idMatch && request.method === "GET") {
+    if (!ObjectId.isValid(idMatch[1])) return json({ message: "Không tìm thấy sản phẩm" }, 404, headers);
+    const product = await db.collection("products").findOne({ _id: new ObjectId(idMatch[1]) });
+    return product ? json(product, 200, headers) : json({ message: "Không tìm thấy sản phẩm" }, 404, headers);
+  }
+  return json({ success: false, error: "API_NOT_MIGRATED", message: "Product write, search and review routes are not yet migrated.", path }, 501, headers);
+}
+
+async function handleProductReviews(request, db, headers, url, productId) {
+  if (!ObjectId.isValid(productId)) return json({ success: false, message: "Không tìm thấy sản phẩm." }, 404, headers);
+  const product = await db.collection("products").findOne({ _id: new ObjectId(productId) }, { projection: { _id: 1, title: 1, shopeeItemId: 1, shopeeShopId: 1 } });
+  if (!product) return json({ success: false, message: "Không tìm thấy sản phẩm." }, 404, headers);
+  const legacy = product.shopeeItemId ? [{ itemId: String(product.shopeeItemId), $or: [{ productId: "" }, { productId: { $exists: false } }] }] : [];
+  const filter = { hidden: { $ne: true }, ...(product.shopeeShopId ? { shopId: String(product.shopeeShopId) } : {}), $or: [{ productId: String(product._id) }, ...legacy] };
+  const rating = Number(url.searchParams.get("rating") || 0), page = Math.max(1, Number(url.searchParams.get("page")) || 1);
+  const limit = Math.min(50, Math.max(1, Number(url.searchParams.get("limit")) || 10));
+  const pageFilter = { ...filter, ...(Number.isInteger(rating) && rating >= 1 && rating <= 5 ? { rating } : {}) };
+  const reviews = db.collection("shopeereviews");
+  const [total, data, summaryRows] = await Promise.all([
+    reviews.countDocuments(pageFilter),
+    reviews.find(pageFilter, { projection: { commentId: 1, customerName: 1, rating: 1, content: 1, images: 1, videos: 1, reviewCreatedAt: 1, shopeeReply: 1, shopeeRepliedAt: 1, variantCode: 1, variantName: 1, variationSku: 1 } }).sort({ reviewCreatedAt: -1, createdAt: -1 }).skip((page - 1) * limit).limit(limit).toArray(),
+    reviews.aggregate([{ $match: filter }, { $group: { _id: null, count: { $sum: 1 }, averageRating: { $avg: "$rating" }, five: { $sum: { $cond: [{ $eq: ["$rating", 5] }, 1, 0] } }, four: { $sum: { $cond: [{ $eq: ["$rating", 4] }, 1, 0] } }, three: { $sum: { $cond: [{ $eq: ["$rating", 3] }, 1, 0] } }, two: { $sum: { $cond: [{ $eq: ["$rating", 2] }, 1, 0] } }, one: { $sum: { $cond: [{ $eq: ["$rating", 1] }, 1, 0] } } } }]).toArray(),
+  ]);
+  const stats = summaryRows[0] || { count: 0, averageRating: 0, five: 0, four: 0, three: 0, two: 0, one: 0 };
+  return json({ success: true, productId: String(product._id), summary: { total: stats.count, averageRating: Number((stats.averageRating || 0).toFixed(1)), breakdown: { 5: stats.five, 4: stats.four, 3: stats.three, 2: stats.two, 1: stats.one } }, pagination: { page, limit, total, totalPages: Math.ceil(total / limit), hasMore: (page - 1) * limit + data.length < total }, data }, 200, headers);
+}
+
 export default {
   async fetch(request, env) {
     const headers = corsHeaders(request);
@@ -454,6 +632,16 @@ export default {
       client = new MongoClient(env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
       await client.connect();
       const db = client.db("nhatkhang");
+
+
+      if ((path === "/api/users" || path.startsWith("/api/user/")) && request.method === "GET") {
+        return await handleUsers(request, env, db, headers, url);
+      }
+      if ((path === "/api/products" || path.startsWith("/api/products/") || path.startsWith("/api/product/")) && request.method === "GET") {
+        const reviewMatch = path.match(/^\/api\/products\/([^/]+)\/reviews$/);
+        if (reviewMatch) return await handleProductReviews(request, db, headers, url, reviewMatch[1]);
+        return await handleProducts(request, env, db, headers, url);
+      }
 
       if (path === "/api/signin" && request.method === "POST") {
         return await handleSignIn(request, env, db, headers);
