@@ -2205,7 +2205,7 @@ export default {
         return await handleCategories(request, env, db, headers, url);
       }
       if (path === "/api/admin/cost-management" || path.startsWith("/api/admin/cost-management/")) {
-        if (request.method === "GET") return await handleCostRead(request, env, db, headers, url);
+        if (["GET", "PATCH", "POST"].includes(request.method)) return await handleCostRead(request, env, db, headers, url);
       }
 
       if (path === "/api/customers" || path.startsWith("/api/customers/")) {
