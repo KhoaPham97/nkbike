@@ -723,6 +723,99 @@ async function handleVehicleRead(request, db, headers, url) {
   return json({ success: false, error: "API_NOT_MIGRATED", path }, 501, headers);
 }
 
+
+
+async function handleInventoryRead(request, env, db, headers, url) {
+  const auth = await requireAdmin(request, env, db.collection("users"));
+  if (auth.error) return auth.error;
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
+  const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 20));
+  const search = String(url.searchParams.get("search") || "").trim().slice(0, 100);
+  const rx = search ? new RegExp(workerEscapeRegex(search), "i") : null;
+
+  if (path === "/api/inventory-batch" && request.method === "GET") {
+    const filter = { isActive: { $ne: false } };
+    const productId = String(url.searchParams.get("productId") || "");
+    if (productId && ObjectId.isValid(productId)) filter.productId = new ObjectId(productId);
+    if (url.searchParams.has("variantCode")) filter.variantCode = String(url.searchParams.get("variantCode") || "").trim();
+    else if (url.searchParams.has("variantName")) filter.variantName = String(url.searchParams.get("variantName") || "").trim();
+    const source = String(url.searchParams.get("source") || "").trim();
+    if (source) filter.source = source.toUpperCase();
+    if (url.searchParams.get("onlyRemaining") === "true") filter.remainingQty = { $gt: 0 };
+    if (rx) filter.$or = ["batchCode","productTitle","productCode","variantCode","variantName","note"].map(key => ({ [key]: rx }));
+    const batches = db.collection("inventorybatches");
+    const [rows,total,summary] = await Promise.all([
+      batches.find(filter).sort({ importDate:-1, createdAt:-1, _id:-1 }).skip((page-1)*limit).limit(limit).toArray(),
+      batches.countDocuments(filter),
+      batches.aggregate([{ $match: filter },{ $group: { _id:null,batchCount:{ $sum:1 },remainingQty:{ $sum:"$remainingQty" },inventoryValue:{ $sum:{ $multiply:["$remainingQty","$unitCost"] } } } }]).toArray()
+    ]);
+    return json({ success:true,batches:rows,summary:summary[0] ? { batchCount:summary[0].batchCount,remainingQty:summary[0].remainingQty,inventoryValue:summary[0].inventoryValue } : { batchCount:0,remainingQty:0,inventoryValue:0 },pagination:{page,limit,total,totalPages:Math.ceil(total/limit)} },200,headers);
+  }
+
+  if (path === "/api/inventory-history" && request.method === "GET") {
+    const filter = {};
+    const type = String(url.searchParams.get("type") || "all");
+    if (type && type !== "all") filter.type = type;
+    if (rx) filter.$or = ["productTitle","productCode","referenceCode","variantName","variantCode","batchCode","note"].map(key => ({ [key]: rx }));
+    const histories = db.collection("inventoryhistories");
+    const [rows,total] = await Promise.all([
+      histories.find(filter).sort({created_at:-1,_id:-1}).skip((page-1)*limit).limit(limit).toArray(),
+      histories.countDocuments(filter)
+    ]);
+    const totalPages = Math.max(Math.ceil(total/limit),1);
+    return json({success:true,histories:rows,total,page,limit,totalPages,hasMore:page<totalPages},200,headers);
+  }
+
+  if (path === "/api/inventory" && request.method === "GET") {
+    const filter = {};
+    if (rx) filter.$or = ["code","supplier","note","items.productTitle","items.variantName"].map(key => ({[key]:rx}));
+    const receipts = db.collection("inventory_receipts");
+    const [rows,total] = await Promise.all([
+      receipts.find(filter).sort({created_at:-1}).skip((page-1)*limit).limit(limit).toArray(),
+      receipts.countDocuments(filter)
+    ]);
+    const userIds = [...new Set(rows.map(x=>x.createdBy).filter(x=>x && ObjectId.isValid(String(x))).map(x=>String(x)))];
+    const users = userIds.length ? await db.collection("users").find({_id:{$in:userIds.map(x=>new ObjectId(x))}},{projection:{username:1,name:1}}).toArray() : [];
+    const userMap = new Map(users.map(x=>[String(x._id),{_id:x._id,username:x.username,name:x.name}]));
+    const receiptsWithUsers = rows.map(x=>({...x,createdBy:x.createdBy ? userMap.get(String(x.createdBy)) || x.createdBy : null}));
+    return json({success:true,receipts:receiptsWithUsers,total,page,limit,totalPages:Math.ceil(total/limit),hasMore:page*limit<total},200,headers);
+  }
+
+  const receiptMatch = path.match(/^\/api\/inventory\/(?:receipts\/)?([^/]+)$/);
+  if (receiptMatch && request.method === "GET" && receiptMatch[1] !== "import-drafts") {
+    if (!ObjectId.isValid(receiptMatch[1])) return json({success:false,message:"ID phiếu nhập không hợp lệ"},400,headers);
+    const receipt = await db.collection("inventory_receipts").findOne({_id:new ObjectId(receiptMatch[1])});
+    if (!receipt) return json({success:false,message:"Không tìm thấy phiếu nhập kho"},404,headers);
+    if (receipt.createdBy && ObjectId.isValid(String(receipt.createdBy))) {
+      const user = await db.collection("users").findOne({_id:new ObjectId(String(receipt.createdBy))},{projection:{username:1,name:1}});
+      receipt.createdBy = user ? {_id:user._id,username:user.username,name:user.name} : receipt.createdBy;
+    }
+    return json({success:true,receipt},200,headers);
+  }
+
+  if (path === "/api/inventory/import-drafts" && request.method === "GET") {
+    const status = String(url.searchParams.get("status") || "draft");
+    const filter = status === "all" ? {} : {status};
+    if (rx) filter.$or = ["code","supplier","note","items.productTitle","items.productCode"].map(key=>({[key]:rx}));
+    const drafts = db.collection("importdrafts");
+    const [rows,total] = await Promise.all([
+      drafts.find(filter).sort({updatedAt:-1}).skip((page-1)*limit).limit(limit).toArray(),
+      drafts.countDocuments(filter)
+    ]);
+    return json({success:true,drafts:rows,pagination:{page,limit,total,totalPages:Math.ceil(total/limit)}},200,headers);
+  }
+
+  const draftMatch = path.match(/^\/api\/inventory\/import-drafts\/([^/]+)$/);
+  if (draftMatch && request.method === "GET") {
+    if (!ObjectId.isValid(draftMatch[1])) return json({success:false,message:"ID phiếu nháp không hợp lệ"},400,headers);
+    const draft = await db.collection("importdrafts").findOne({_id:new ObjectId(draftMatch[1])});
+    if (!draft) return json({success:false,message:"Không tìm thấy phiếu nháp"},404,headers);
+    return json({success:true,draft},200,headers);
+  }
+  return json({success:false,error:"API_NOT_MIGRATED",path},501,headers);
+}
+
 const ACTIVE_WEBSITE_ORDER_STATUSES = ["pending", "confirmed", "shipping"];
 const numberOf = (value) => {
   const parsed = Number(value);
@@ -965,6 +1058,11 @@ export default {
       const db = client.db("nhatkhang");
 
 
+
+
+      if (path === "/api/inventory" || path.startsWith("/api/inventory/") || path === "/api/inventory-batch" || path.startsWith("/api/inventory-batch/") || path === "/api/inventory-history") {
+        if (request.method === "GET") return await handleInventoryRead(request, env, db, headers, url);
+      }
 
       if (path === "/api/customers" || path.startsWith("/api/customers/")) {
         if (request.method === "GET") return await handleCustomerRead(request, env, db, headers, url);
