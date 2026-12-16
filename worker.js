@@ -757,7 +757,7 @@ async function handleStockAlerts(request, env, db, headers, url) {
       configs.find({}).sort({updatedAt:-1}).toArray(),events.find({}).sort({createdAt:-1}).limit(100).toArray(),
       db.collection("products").countDocuments(),events.countDocuments({deliveryStatus:"pending_setup"})
     ]);
-    const configured=Boolean(env.ZALO_OA_ACCESS_TOKEN&&env.ZALO_GROUP_ID);
+    const configured=Boolean(env.ZALO_OA_ACCESS_TOKEN&&env.ZALO_USER_ID);
     return json({success:true,data:{configs:configRows,events:eventRows,productCount,pendingCount,zalo:{configured,channel:"user",status:configured?"configured":"not_configured",reason:configured?"":"Cần Zalo OA, nhóm chat GMF và quyền gửi tin nhóm."}}},200,headers);
   }
   if(path==="/api/stock-alerts/config" && request.method==="PUT") {
