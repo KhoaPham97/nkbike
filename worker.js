@@ -900,93 +900,6 @@ async function handleInventoryRead(request, env, db, headers, url) {
   const auth = await requireAdmin(request, env, db.collection("users"));
   if (auth.error) return auth.error;
   const path = url.pathname.replace(/\\/+$/, "") || "/";
-  const productsCollection = db.collection("products");
-  const histories = db.collection("costhistories");
-  const parseCost = value => {
-    const n = Number(value);
-    if (!Number.isFinite(n) || n < 0) return null;
-    return Number(n.toFixed(4));
-  };
-  const saveCost = async (productId, variantIndex, rawCost, note = "") => {
-    if (!ObjectId.isValid(productId)) return { error: "productId không hợp lệ", status: 400 };
-    const index = Number(variantIndex);
-    if (!Number.isInteger(index) || index < 0) return { error: "variantIndex không hợp lệ", status: 400 };
-    const unitCost = parseCost(rawCost);
-    if (unitCost === null) return { error: "unitCost phải là số không âm", status: 400 };
-    const id = new ObjectId(productId);
-    const product = await productsCollection.findOne({ _id: id }, { projection: { title:1, code:1, variants:1 } });
-    if (!product) return { error: "Không tìm thấy sản phẩm", status: 404 };
-    const variant = product.variants?.[index];
-    if (!variant) return { error: "Không tìm thấy biến thể", status: 404 };
-    const oldUnitCost = Number(variant.unitCost || 0);
-    await productsCollection.updateOne({ _id:id }, { $set: { ["variants."+index+".unitCost"]:unitCost, updated_at:new Date() } });
-    if (oldUnitCost !== unitCost) {
-      await histories.insertOne({
-        productId:id, productTitle:product.title || "", productCode:product.code || "",
-        variantName:variant.name || "", oldUnitCost, newUnitCost:unitCost,
-        changedBy:auth.user.username || auth.user._id.toString(),
-        note:String(note || "").slice(0,1000), createdAt:new Date(), updatedAt:new Date()
-      });
-    }
-    return { unitCost };
-  };
-
-  if (path === "/api/admin/cost-management" && request.method === "PATCH" && url.searchParams.get("mode") === "bulk") {
-    const body = await request.json().catch(() => null);
-    const updates = body?.items;
-    if (!Array.isArray(updates) || updates.length === 0) return json({success:false,message:"items phải là mảng không rỗng"},400,headers);
-    if (updates.length > 500) return json({success:false,message:"Tối đa 500 biến thể mỗi lần"},400,headers);
-    let updated = 0;
-    for (const item of updates) {
-      const result = await saveCost(String(item.productId || ""), item.variantIndex, item.unitCost, item.note || "Cập nhật hàng loạt");
-      if (result.error) return json({success:false,message:result.error},result.status,headers);
-      updated++;
-    }
-    return json({success:true,updated,message:"Đã cập nhật "+updated+" biến thể"},200,headers);
-  }
-
-  if (path === "/api/admin/cost-management/bulk" && request.method === "PATCH") {
-    const body = await request.json().catch(() => null);
-    const updates = body?.items;
-    if (!Array.isArray(updates) || updates.length === 0) return json({success:false,message:"items phải là mảng không rỗng"},400,headers);
-    if (updates.length > 500) return json({success:false,message:"Tối đa 500 biến thể mỗi lần"},400,headers);
-    let updated = 0;
-    for (const item of updates) {
-      const result = await saveCost(String(item.productId || ""), item.variantIndex, item.unitCost, item.note || "Cập nhật hàng loạt");
-      if (result.error) return json({success:false,message:result.error},result.status,headers);
-      updated++;
-    }
-    return json({success:true,updated,message:"Đã cập nhật "+updated+" biến thể"},200,headers);
-  }
-
-  const oneMatch = path.match(/^\\/api\\/admin\\/cost-management\\/([^/]+)\\/(\\d+)$/);
-  if (oneMatch && request.method === "PATCH") {
-    const body = await request.json().catch(() => null);
-    if (!body || body.unitCost === undefined) return json({success:false,message:"Thiếu unitCost"},400,headers);
-    const result = await saveCost(oneMatch[1], oneMatch[2], body.unitCost, body.note);
-    if (result.error) return json({success:false,message:result.error},result.status,headers);
-    return json({success:true,message:"Đã cập nhật giá vốn",unitCost:result.unitCost},200,headers);
-  }
-
-  if (path === "/api/admin/cost-management/sync" && request.method === "POST") {
-    const allProducts = await productsCollection.find({}, {projection:{_id:1,variants:1}}).toArray();
-    const operations = [];
-    let totalVariants=0, syncedVariants=0, skippedVariants=0;
-    for (const product of allProducts) {
-      const set = {};
-      for (let i=0;i<(product.variants||[]).length;i++) {
-        const variant=product.variants[i], raw=variant.defaultPrice;
-        totalVariants++;
-        if (raw===null || raw===undefined || raw==="" || !Number.isFinite(Number(raw)) || Number(raw)<0) { skippedVariants++; continue; }
-        const cost=Number(raw);
-        if (Number(variant.unitCost)!==cost) { set["variants."+i+".unitCost"]=cost; syncedVariants++; }
-      }
-      if (Object.keys(set).length) operations.push({updateOne:{filter:{_id:product._id},update:{$set:set}}});
-    }
-    if (operations.length) await productsCollection.bulkWrite(operations);
-    return json({success:true,message:"Đồng bộ giá vốn thành công",currency:"CNY",data:{totalProducts:allProducts.length,totalVariants,syncedVariants,skippedVariants,unchangedVariants:totalVariants-syncedVariants-skippedVariants,updatedProducts:operations.length}},200,headers);
-  }
-
   const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
   const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 20));
   const search = String(url.searchParams.get("search") || "").trim().slice(0, 100);
@@ -1097,6 +1010,79 @@ async function handleCostRead(request, env, db, headers, url) {
   const auth = await requireAdmin(request, env, db.collection("users"));
   if (auth.error) return auth.error;
   const path = url.pathname.replace(/\/+$/, "") || "/";
+  const productsCollection = db.collection("products");
+  const histories = db.collection("costhistories");
+  const parseCost = value => {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n < 0) return null;
+    return Number(n.toFixed(4));
+  };
+  const saveCost = async (productId, variantIndex, rawCost, note = "") => {
+    if (!ObjectId.isValid(productId)) return { error: "productId không hợp lệ", status: 400 };
+    const index = Number(variantIndex);
+    if (!Number.isInteger(index) || index < 0) return { error: "variantIndex không hợp lệ", status: 400 };
+    const unitCost = parseCost(rawCost);
+    if (unitCost === null) return { error: "unitCost phải là số không âm", status: 400 };
+    const id = new ObjectId(productId);
+    const product = await productsCollection.findOne({ _id: id }, { projection: { title:1, code:1, variants:1 } });
+    if (!product) return { error: "Không tìm thấy sản phẩm", status: 404 };
+    const variant = product.variants?.[index];
+    if (!variant) return { error: "Không tìm thấy biến thể", status: 404 };
+    const oldUnitCost = Number(variant.unitCost || 0);
+    await productsCollection.updateOne({ _id:id }, { $set: { ["variants."+index+".unitCost"]:unitCost, updated_at:new Date() } });
+    if (oldUnitCost !== unitCost) {
+      await histories.insertOne({
+        productId:id, productTitle:product.title || "", productCode:product.code || "",
+        variantName:variant.name || "", oldUnitCost, newUnitCost:unitCost,
+        changedBy:auth.user.username || auth.user._id.toString(),
+        note:String(note || "").slice(0,1000), createdAt:new Date(), updatedAt:new Date()
+      });
+    }
+    return { unitCost };
+  };
+
+  if (path === "/api/admin/cost-management/bulk" && request.method === "PATCH") {
+    const body = await request.json().catch(() => null);
+    const updates = body?.items;
+    if (!Array.isArray(updates) || updates.length === 0) return json({success:false,message:"items phải là mảng không rỗng"},400,headers);
+    if (updates.length > 500) return json({success:false,message:"Tối đa 500 biến thể mỗi lần"},400,headers);
+    let updated = 0;
+    for (const item of updates) {
+      const result = await saveCost(String(item.productId || ""), item.variantIndex, item.unitCost, item.note || "Cập nhật hàng loạt");
+      if (result.error) return json({success:false,message:result.error},result.status,headers);
+      updated++;
+    }
+    return json({success:true,updated,message:"Đã cập nhật "+updated+" biến thể"},200,headers);
+  }
+
+  const oneMatch = path.match(/^\/api\/admin\/cost-management\/([^/]+)\/(\d+)$/);
+  if (oneMatch && request.method === "PATCH") {
+    const body = await request.json().catch(() => null);
+    if (!body || body.unitCost === undefined) return json({success:false,message:"Thiếu unitCost"},400,headers);
+    const result = await saveCost(oneMatch[1], oneMatch[2], body.unitCost, body.note);
+    if (result.error) return json({success:false,message:result.error},result.status,headers);
+    return json({success:true,message:"Đã cập nhật giá vốn",unitCost:result.unitCost},200,headers);
+  }
+
+  if (path === "/api/admin/cost-management/sync" && request.method === "POST") {
+    const allProducts = await productsCollection.find({}, {projection:{_id:1,variants:1}}).toArray();
+    const operations = [];
+    let totalVariants=0, syncedVariants=0, skippedVariants=0;
+    for (const product of allProducts) {
+      const set = {};
+      for (let i=0;i<(product.variants||[]).length;i++) {
+        const variant=product.variants[i], raw=variant.defaultPrice;
+        totalVariants++;
+        if (raw===null || raw===undefined || raw==="" || !Number.isFinite(Number(raw)) || Number(raw)<0) { skippedVariants++; continue; }
+        const cost=Number(raw);
+        if (Number(variant.unitCost)!==cost) { set["variants."+i+".unitCost"]=cost; syncedVariants++; }
+      }
+      if (Object.keys(set).length) operations.push({updateOne:{filter:{_id:product._id},update:{$set:set}}});
+    }
+    if (operations.length) await productsCollection.bulkWrite(operations);
+    return json({success:true,message:"Đồng bộ giá vốn thành công",currency:"CNY",data:{totalProducts:allProducts.length,totalVariants,syncedVariants,skippedVariants,unchangedVariants:totalVariants-syncedVariants-skippedVariants,updatedProducts:operations.length}},200,headers);
+  }
+
   const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
   const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 30));
   if (path === "/api/admin/cost-management") {
