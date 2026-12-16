@@ -1556,13 +1556,9 @@ async function handleOrderReads(request, env, db, headers, url) {
         type:"$product.type",categoryId:"$product.categoryId",
         variants:{$map:{input:"$variants",as:"v",in:{
           name:"$$v.name",variantCode:"$$v.variantCode",soldQty:"$$v.soldQty",revenue:"$$v.revenue",
-          stockQty:{$let:{vars:{
-            byCode:{$filter:{input:{$ifNull:["$product.variants",[]]},as:"pv",cond:{$and:[{$ne:["$$v.variantCode",""]},{$eq:["$$pv.variantCode","$$v.variantCode"]}]}}},
-            byName:{$filter:{input:{$ifNull:["$product.variants",[]]},as:"pv",cond:{$and:[{$eq:["$$v.variantCode",""]},{$eq:["$$pv.name","$$v.name"]}]}}}
-          },in:{$let:{vars:{matchedVariant:{$arrayElemAt:[{$cond:[{$ne:["$v.variantCode",""]},"$byCode","$byName"]},0]}},in:{$ifNull:["$matchedVariant.qty",0]}}}}
+          stockQty:{$let:{vars:{matched:{$arrayElemAt:[{$filter:{input:{$ifNull:["$product.variants",[]]},as:"pv",cond:{$cond:[{$ne:["$$v.variantCode",""]},{$eq:["$$pv.variantCode","$$v.variantCode"]},{$eq:["$$pv.name","$$v.name"]}]}}},0]}},in:{$ifNull:["$$matched.qty",0]}}}
         }}}
       }},
-      {$addFields:{variants:{$map:{input:"$variants",as:"v",in:{name:"$$v.name",variantCode:"$$v.variantCode",soldQty:"$$v.soldQty",revenue:"$$v.revenue",stockQty:{$ifNull:["$$v.stockQty",0]}}}}}},
       ...(type?[{$match:{type}}]:[]),
       ...(categoryId?[{$match:{categoryId:new ObjectId(categoryId)}}]:[]),
       ...(search?[{$match:{$or:[{productTitle:{$regex:workerEscapeRegex(search),$options:"i"}},{productCode:{$regex:workerEscapeRegex(search),$options:"i"}}]}}]:[]),
