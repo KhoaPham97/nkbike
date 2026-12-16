@@ -899,7 +899,7 @@ async function handleVehicleRead(request, env, db, headers, url) {
 async function handleInventoryRead(request, env, db, headers, url) {
   const auth = await requireAdmin(request, env, db.collection("users"));
   if (auth.error) return auth.error;
-  const path = url.pathname.replace(/\\/+$/, "") || "/";
+  const path = url.pathname.replace(/\/+$/, "") || "/";
   const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
   const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 20));
   const search = String(url.searchParams.get("search") || "").trim().slice(0, 100);
