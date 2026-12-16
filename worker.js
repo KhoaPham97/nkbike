@@ -795,7 +795,25 @@ async function handleStockAlerts(request, env, db, headers, url) {
     }
     return json({success:true,data:rows},200,headers);
   }
-  if(path==="/api/stock-alerts/test-zalo" && request.method==="POST") return json({success:false,error:"EXTERNAL_INTEGRATION_NOT_MIGRATED",message:"Gửi thử Zalo vẫn chạy trên backend tích hợp hiện tại; chưa chuyển endpoint này sang Worker."},501,headers);
+  if(path==="/api/stock-alerts/test-zalo" && request.method==="POST") {
+    const accessToken=String(env.ZALO_OA_ACCESS_TOKEN||"").trim();
+    const userId=String(env.ZALO_USER_ID||"").trim();
+    if(!accessToken||!userId) return json({success:false,message:"Thiếu cấu hình ZALO_OA_ACCESS_TOKEN hoặc ZALO_USER_ID."},400,headers);
+    const message="✅ NHẬT KHANG BIKE – Tin nhắn kiểm tra kết nối Zalo. Hệ thống cảnh báo tồn kho đã sẵn sàng.";
+    try {
+      const response=await fetch("https://openapi.zalo.me/v3.0/oa/message/cs",{
+        method:"POST",
+        headers:{"access_token":accessToken,"Content-Type":"application/json"},
+        body:JSON.stringify({recipient:{user_id:userId},message:{text:message}}),
+        signal:AbortSignal.timeout(15000)
+      });
+      const data=await response.json().catch(()=>({}));
+      if(!response.ok||Number(data?.error)!==0) return json({success:false,message:data?.message||`Zalo API error ${data?.error??response.status}`,data:{status:"failed"}},400,headers);
+      return json({success:true,message:"Đã gửi tin nhắn thử tới tài khoản Zalo.",data:{status:"sent"}},200,headers);
+    } catch(error) {
+      return json({success:false,message:error?.message||"Không thể gửi tin thử tới Zalo.",data:{status:"failed"}},502,headers);
+    }
+  }
   return json({success:false,error:"API_NOT_MIGRATED",path},501,headers);
 }
 
