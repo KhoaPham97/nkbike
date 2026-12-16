@@ -86,8 +86,7 @@ jobs:
             -d '{"items":[]}' \
             -w '\n%{http_code}' \
             "$BASE_URL/api/orders")"
-          ORDER_STATUS="\${ORDER_RESPONSE##*
-\n'}"
+          ORDER_STATUS="$(printf '%s\n' "$ORDER_RESPONSE" | tail -n 1)"
           if [[ "$ORDER_STATUS" != "400" ]]; then
             printf 'Expected order validation HTTP 400, received %s\n%s\n' "$ORDER_STATUS" "$ORDER_RESPONSE"
             exit 1
