@@ -596,6 +596,131 @@ async function handleProductReviews(request, db, headers, url, productId) {
   return json({ success: true, productId: String(product._id), summary: { total: stats.count, averageRating: Number((stats.averageRating || 0).toFixed(1)), breakdown: { 5: stats.five, 4: stats.four, 3: stats.three, 2: stats.two, 1: stats.one } }, pagination: { page, limit, total, totalPages: Math.ceil(total / limit), hasMore: (page - 1) * limit + data.length < total }, data }, 200, headers);
 }
 
+
+
+function workerEscapeRegex(value) {
+  const special = ".*+?^$()|[]{}" + String.fromCharCode(92);
+  return Array.from(String(value), (char) => special.includes(char) ? String.fromCharCode(92) + char : char).join("");
+}
+
+async function handleCustomerRead(request, db, headers, url) {
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  const customers = db.collection("customers");
+  const fields = { password: 0, zaloMiniAppUserId: 0 };
+  if (path === "/api/customers" && request.method === "GET") {
+    const search = String(url.searchParams.get("search") || "").trim().slice(0, 100);
+    const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
+    const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 20));
+    const filter = search ? { $or: ["name", "phone", "email", "username"].map((key) => ({ [key]: { $regex: workerEscapeRegex(search), $options: "i" } })) } : {};
+    const [rows, total] = await Promise.all([
+      customers.find(filter, { projection: fields }).sort({ created_at: -1 }).skip((page - 1) * limit).limit(limit).toArray(),
+      customers.countDocuments(filter),
+    ]);
+    return json({ success: true, customers: rows, total, page, limit, totalPages: Math.ceil(total / limit), hasMore: page * limit < total }, 200, headers);
+  }
+  const ordersMatch = path.match(/^\/api\/customers\/([^/]+)\/orders$/);
+  if (ordersMatch && request.method === "GET") {
+    const id = ordersMatch[1];
+    if (!ObjectId.isValid(id)) return json({ success: false, message: "ID khách hàng không hợp lệ" }, 400, headers);
+    const customer = await customers.findOne({ _id: new ObjectId(id) }, { projection: { _id: 1, name: 1, phone: 1, address: 1, email: 1 } });
+    if (!customer) return json({ success: false, message: "Không tìm thấy khách hàng" }, 404, headers);
+    const orders = await db.collection("orders").find({ customerId: new ObjectId(id), status: { $ne: "cancelled" } }).sort({ created_at: -1 }).toArray();
+    const formattedOrders = orders.map((order) => {
+      const items = Array.isArray(order.items) ? order.items.map((item) => ({
+        productId: item.productId, productTitle: item.productTitle || "", productCode: item.productCode || "",
+        variantName: item.variantName || "", price: Number(item.price) || 0, qty: Number(item.qty) || 0,
+        total: Number(item.total) || 0, thumbnail: item.thumbnail || "",
+      })) : [];
+      return {
+        _id: order._id, code: order.code, customerId: order.customerId, customerName: order.customerName,
+        customerPhone: order.customerPhone, customerAddress: order.customerAddress, items,
+        subtotal: Number(order.subtotal) || 0, discount: Number(order.discount) || 0,
+        shippingFee: Number(order.shippingFee) || 0, totalAmount: Number(order.totalAmount) || 0,
+        paidAmount: Number(order.paidAmount) || 0, debt: Number(order.debt) || 0,
+        paymentMethod: order.paymentMethod || "cash", status: order.status || "pending", note: order.note || "",
+        created_at: order.created_at, updated_at: order.updated_at, stockDeducted: Boolean(order.stockDeducted),
+      };
+    });
+    const statistics = formattedOrders.reduce((sum, order) => ({
+      totalOrders: sum.totalOrders + 1, totalPurchased: sum.totalPurchased + order.totalAmount,
+      totalPaid: sum.totalPaid + order.paidAmount, totalDebt: sum.totalDebt + order.debt,
+    }), { totalOrders: 0, totalPurchased: 0, totalPaid: 0, totalDebt: 0 });
+    return json({ success: true, customer, orders: formattedOrders, total: formattedOrders.length, statistics }, 200, headers);
+  }
+  const detailMatch = path.match(/^\/api\/customers\/([^/]+)$/);
+  if (detailMatch && request.method === "GET") {
+    if (!ObjectId.isValid(detailMatch[1])) return json({ success: false, message: "ID khách hàng không hợp lệ" }, 400, headers);
+    const customer = await customers.findOne({ _id: new ObjectId(detailMatch[1]) }, { projection: fields });
+    if (!customer) return json({ success: false, message: "Không tìm thấy khách hàng" }, 404, headers);
+    return json({ success: true, customer }, 200, headers);
+  }
+  return json({ success: false, error: "API_NOT_MIGRATED", path }, 501, headers);
+}
+
+async function handleVehicleRead(request, db, headers, url) {
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  const vehicles = db.collection("vehicles");
+  const type = String(url.searchParams.get("type") || "");
+  const typeFilter = ["1", "2", "3"].includes(type) ? { type } : {};
+  if (path === "/api/vehicles" && request.method === "GET") {
+    const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
+    const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 30));
+    const filter = { ...typeFilter };
+    const brand = String(url.searchParams.get("brand") || "").trim();
+    const search = String(url.searchParams.get("search") || "").trim().slice(0, 100);
+    if (brand) filter.brand = brand;
+    if (search) filter.$or = ["name", "brand"].map((key) => ({ [key]: { $regex: workerEscapeRegex(search), $options: "i" } }));
+    if (url.searchParams.has("isVisible")) filter.isVisible = url.searchParams.get("isVisible") === "true";
+    const [rows, total] = await Promise.all([
+      vehicles.find(filter).sort({ brand: 1, name: 1 }).skip((page - 1) * limit).limit(limit).toArray(),
+      vehicles.countDocuments(filter),
+    ]);
+    return json({ success: true, vehicles: rows, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } }, 200, headers);
+  }
+  if (path === "/api/vehicles/brands" && request.method === "GET") {
+    const brands = await vehicles.distinct("brand", { ...typeFilter, isVisible: true });
+    const result = brands.map((v) => String(v || "").trim()).filter(Boolean).sort((a,b) => a.localeCompare(b, "vi", { sensitivity: "base" }));
+    return json({ success: true, brands: result }, 200, headers);
+  }
+  if (path === "/api/vehicles/by-brand" && request.method === "GET") {
+    const brand = String(url.searchParams.get("brand") || "").trim();
+    if (!brand) return json({ success: false, message: "Vui lòng cung cấp hãng xe" }, 400, headers);
+    const rows = await vehicles.find({ brand: { $regex: "^" + workerEscapeRegex(brand) + "$", $options: "i" }, isVisible: true, ...typeFilter }).sort({ name: 1 }).toArray();
+    return json({ success: true, vehicles: rows }, 200, headers);
+  }
+  const productsMatch = path.match(/^\/api\/vehicles\/([^/]+)\/products$/);
+  if (productsMatch && request.method === "GET") {
+    const id = productsMatch[1];
+    if (!ObjectId.isValid(id)) return json({ success: false, message: "ID xe không hợp lệ" }, 400, headers);
+    const vehicle = await vehicles.findOne({ _id: new ObjectId(id), isVisible: true });
+    if (!vehicle) return json({ success: false, message: "Không tìm thấy xe" }, 404, headers);
+    const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
+    const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 40));
+    const filter = { compatibleVehicles: id, isVisible: { $ne: false } };
+    const categoryId = String(url.searchParams.get("categoryId") || "");
+    if (ObjectId.isValid(categoryId)) filter.categoryId = new ObjectId(categoryId);
+    const search = String(url.searchParams.get("search") || "").trim().slice(0, 100);
+    if (search) filter.$or = ["title", "brand", "category"].map((key) => ({ [key]: { $regex: workerEscapeRegex(search), $options: "i" } }));
+    const [rows, total] = await Promise.all([
+      db.collection("products").find(filter).sort({ title: 1 }).skip((page - 1) * limit).limit(limit).toArray(),
+      db.collection("products").countDocuments(filter),
+    ]);
+    const categoryIds = [...new Set(rows.map((p) => p.categoryId).filter((v) => v && ObjectId.isValid(String(v))).map((v) => String(v)))];
+    const categories = categoryIds.length ? await db.collection("categories").find({ _id: { $in: categoryIds.map((v) => new ObjectId(v)) } }).toArray() : [];
+    const categoryMap = new Map(categories.map((c) => [String(c._id), c]));
+    const products = rows.map((p) => ({ ...p, categoryId: p.categoryId ? categoryMap.get(String(p.categoryId)) || p.categoryId : p.categoryId }));
+    return json({ success: true, vehicle, products, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } }, 200, headers);
+  }
+  const detailMatch = path.match(/^\/api\/vehicles\/([^/]+)$/);
+  if (detailMatch && request.method === "GET") {
+    if (!ObjectId.isValid(detailMatch[1])) return json({ success: false, message: "ID xe không hợp lệ" }, 400, headers);
+    const vehicle = await vehicles.findOne({ _id: new ObjectId(detailMatch[1]) });
+    if (!vehicle) return json({ success: false, message: "Không tìm thấy xe" }, 404, headers);
+    return json({ success: true, vehicle }, 200, headers);
+  }
+  return json({ success: false, error: "API_NOT_MIGRATED", path }, 501, headers);
+}
+
 const ACTIVE_WEBSITE_ORDER_STATUSES = ["pending", "confirmed", "shipping"];
 const numberOf = (value) => {
   const parsed = Number(value);
@@ -837,6 +962,14 @@ export default {
       await client.connect();
       const db = client.db("nhatkhang");
 
+
+
+      if (path === "/api/customers" || path.startsWith("/api/customers/")) {
+        if (request.method === "GET") return await handleCustomerRead(request, db, headers, url);
+      }
+      if (path === "/api/vehicles" || path.startsWith("/api/vehicles/")) {
+        if (request.method === "GET") return await handleVehicleRead(request, db, headers, url);
+      }
 
       if ((path === "/api/users" || path.startsWith("/api/user/")) && request.method === "GET") {
         return await handleUsers(request, env, db, headers, url);
