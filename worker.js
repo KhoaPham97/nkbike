@@ -432,8 +432,10 @@ async function authenticateUser(request, env, db, headers) {
 }
 
 function escapeRegex(value) {
-  return String(value).replace(/[.*+?^$()|[\]\\]/g, "\\
-export default {");
+  const special = ".*+?^$()|[]{}" + String.fromCharCode(92);
+  return Array.from(String(value), (char) =>
+    special.includes(char) ? String.fromCharCode(92) + char : char
+  ).join("");
 }
 
 async function handleUsers(request, env, db, headers, url) {
