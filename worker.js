@@ -1559,7 +1559,7 @@ async function handleOrderReads(request, env, db, headers, url) {
           stockQty:{$let:{vars:{
             byCode:{$filter:{input:{$ifNull:["$product.variants",[]]},as:"pv",cond:{$and:[{$ne:["$$v.variantCode",""]},{$eq:["$$pv.variantCode","$$v.variantCode"]}]}}},
             byName:{$filter:{input:{$ifNull:["$product.variants",[]]},as:"pv",cond:{$and:[{$eq:["$$v.variantCode",""]},{$eq:["$$pv.name","$$v.name"]}]}}}
-          },in:{$ifNull:[{$arrayElemAt:[{$cond:[{$ne:["$$v.variantCode",""]},"$$byCode","$$byName"]},0]}.qty,0]}}}
+          },in:{$let:{vars:{matchedVariant:{$arrayElemAt:[{$cond:[{$ne:["$v.variantCode",""]},"$byCode","$byName"]},0]}},in:{$ifNull:["$matchedVariant.qty",0]}}}}
         }}}
       }},
       {$addFields:{variants:{$map:{input:"$variants",as:"v",in:{name:"$$v.name",variantCode:"$$v.variantCode",soldQty:"$$v.soldQty",revenue:"$$v.revenue",stockQty:{$ifNull:["$$v.stockQty",0]}}}}}},
