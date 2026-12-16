@@ -1791,7 +1791,7 @@ async function handleShopeeReturnsStockSyncRead(request,env,db,headers,url) {
     return json({success:true,data,pagination:{page,limit,total,totalPages:Math.max(1,Math.ceil(total/limit))},total},200,headers);
   }
   const returnDetail=path.match(/^\/api\/shopee\/returns\/([^/]+)$/);
-  if(returnDetail&&request.method==="GET") {
+  if(returnDetail&&returnDetail[1]!=="audit-history"&&request.method==="GET") {
     const shopId=String(q.get("shopId")||q.get("shop_id")||"").trim();if(!shopId)return json({success:false,message:"Vui lòng chọn shop Shopee."},400,headers);
     const doc=await db.collection("shopeereturns").findOne({shopId,returnSn:decodeURIComponent(returnDetail[1])});
     if(!doc)return json({success:false,message:"Không tìm thấy phiếu hàng hoàn."},404,headers);
