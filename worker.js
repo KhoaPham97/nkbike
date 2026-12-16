@@ -207,6 +207,47 @@ async function handleSignIn(request, env, db, headers) {
   }, 200, headers);
 }
 
+
+async function handleSignUp(request, db, headers) {
+  let body;
+  try { body = await request.json(); }
+  catch { return json({ success: false, message: "Dữ liệu đăng ký không hợp lệ" }, 400, headers); }
+  const username = String(body?.username || "").trim();
+  const password = String(body?.password || "");
+  if (!username) return json({ success: false, message: "Vui lòng nhập username" }, 400, headers);
+  if (username.length < 4 || username.length > 20) return json({ success: false, message: "Username phải từ 4 đến 20 ký tự" }, 400, headers);
+  if (!password) return json({ success: false, message: "Vui lòng nhập password" }, 400, headers);
+  const users = db.collection("users");
+  if (await users.findOne({ username })) return json({ success: false, message: `Username ${username} đã tồn tại` }, 409, headers);
+  const hashedPassword = await bcrypt.hash(password, 8);
+  const user = { username, password: hashedPassword, email: "", role: "user", memberShip: "member", language: "en", tokens: [], createdAt: new Date() };
+  try {
+    const inserted = await users.insertOne(user);
+    return json({ success: true, message: "Tạo tài khoản thành công", user: { _id: inserted.insertedId, username } }, 201, headers);
+  } catch (error) {
+    if (error?.code === 11000) return json({ success: false, message: "Username hoặc email đã tồn tại" }, 409, headers);
+    throw error;
+  }
+}
+
+async function handleSignOut(request, env, db, headers) {
+  const authorization = request.headers.get("Authorization") || "";
+  if (!authorization.startsWith("Bearer ")) return json({ success: false, message: "Missing Authorization Bearer token" }, 401, headers);
+  if (!env.JWT_SECRET) return json({ success: false, message: "Server chưa cấu hình JWT_SECRET" }, 503, headers);
+  const token = authorization.slice(7).trim();
+  const payload = await verifyJwt(token, env.JWT_SECRET);
+  if (!payload?.id || !ObjectId.isValid(payload.id)) return json({ success: false, message: "Unauthorized" }, 401, headers);
+  const body = await request.json().catch(() => ({}));
+  const userId = String(body?.userId || "");
+  if (!body?.token || !userId) return json({ success: false, message: "Thiếu token hoặc userId" }, 400, headers);
+  if (body.token !== token || userId !== payload.id) return json({ success: false, message: "Thông tin đăng xuất không khớp phiên đăng nhập" }, 403, headers);
+  const users = db.collection("users");
+  const user = await users.findOne({ _id: new ObjectId(userId), "tokens.token": token });
+  if (!user) return json({ success: false, message: "Không tìm thấy user" }, 404, headers);
+  await users.updateOne({ _id: user._id }, { $pull: { tokens: { token } } });
+  return json({ success: true, message: "Đăng xuất thành công", logout: true }, 200, headers);
+}
+
 function mergeSettings(current, patch) {
   const allowedRoot = ["storeName", "phone", "email", "address", "website", "logo"];
   const result = { ...DEFAULT_SETTINGS, ...(current || {}) };
@@ -336,6 +377,14 @@ export default {
 
       if (path === "/api/signin" && request.method === "POST") {
         return await handleSignIn(request, env, db, headers);
+      }
+
+      if (path === "/api/signup" && request.method === "POST") {
+        return await handleSignUp(request, db, headers);
+      }
+
+      if (path === "/api/signout" && request.method === "POST") {
+        return await handleSignOut(request, env, db, headers);
       }
 
       if (path === "/api/settings" || path === "/api/settings/reset") {
