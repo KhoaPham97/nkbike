@@ -603,9 +603,11 @@ function workerEscapeRegex(value) {
   return Array.from(String(value), (char) => special.includes(char) ? String.fromCharCode(92) + char : char).join("");
 }
 
-async function handleCustomerRead(request, db, headers, url) {
+async function handleCustomerRead(request, env, db, headers, url) {
   const path = url.pathname.replace(/\/+$/, "") || "/";
   const customers = db.collection("customers");
+  const auth = await requireAdmin(request, env, db.collection("users"));
+  if (auth.error) return auth.error;
   const fields = { password: 0, zaloMiniAppUserId: 0 };
   if (path === "/api/customers" && request.method === "GET") {
     const search = String(url.searchParams.get("search") || "").trim().slice(0, 100);
@@ -965,7 +967,7 @@ export default {
 
 
       if (path === "/api/customers" || path.startsWith("/api/customers/")) {
-        if (request.method === "GET") return await handleCustomerRead(request, db, headers, url);
+        if (request.method === "GET") return await handleCustomerRead(request, env, db, headers, url);
       }
       if (path === "/api/vehicles" || path.startsWith("/api/vehicles/")) {
         if (request.method === "GET") return await handleVehicleRead(request, db, headers, url);
