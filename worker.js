@@ -1446,6 +1446,100 @@ function outcomeMatchesItem(orderItem={},returnItem={}) {
   const skuA=outcomeClean(orderItem.variationSku||orderItem.itemSku),skuB=outcomeClean(returnItem.variationSku||returnItem.itemSku);
   return (itemIdMatches&&modelMatches)||(skuA&&skuA===skuB);
 }
+async function enrichWorkerOrdersWithCost(orders, db) {
+  if (!orders.length) return orders;
+  const ids=[...new Set(orders.flatMap(order=>(order.items||[]).map(item=>String(item.productId||"")).filter(ObjectId.isValid)))].map(id=>new ObjectId(id));
+  const products=ids.length?await db.collection("products").find({_id:{$in:ids}},{projection:{title:1,code:1,price:1,unitCost:1,variants:1}}).toArray():[];
+  const productMap=new Map(products.map(product=>[String(product._id),product]));
+  return orders.map(order=>{
+    let orderCostCny=0,hasCostData=true;
+    const items=(order.items||[]).map(item=>{
+      const qty=Math.max(0,Number(item.qty)||0),product=productMap.get(String(item.productId||""));
+      let variant=null;
+      if(product){
+        const code=String(item.variantCode||"").trim(),name=String(item.variantName||"").trim();
+        if(code) variant=(product.variants||[]).find(v=>String(v.variantCode||"").trim()===code)||null;
+        else if(name){const matches=(product.variants||[]).filter(v=>String(v.name||"").trim()===name);if(matches.length===1)variant=matches[0];}
+      }
+      const allocations=Array.isArray(item.batchAllocations)?item.batchAllocations:[];
+      const allocatedQty=allocations.reduce((sum,a)=>sum+Math.max(0,Number(a.qty)||0),0);
+      const allocatedCost=allocations.reduce((sum,a)=>sum+Math.max(0,Number(a.qty)||0)*Math.max(0,Number(a.unitCost)||0),0);
+      let unitCost=null,costSource="missing";
+      if(qty>0&&allocatedQty>=qty&&allocatedCost>0){unitCost=allocatedCost/allocatedQty;costSource="fifo";}
+      else if(item.unitCost!==null&&item.unitCost!==undefined&&Number(item.unitCost)>0){unitCost=Number(item.unitCost);costSource="order_snapshot";}
+      else if(Number(variant?.unitCost)>0){unitCost=Number(variant.unitCost);costSource="product_unit_cost";}
+      else if(Number(variant?.defaultPrice)>0){unitCost=Number(variant.defaultPrice);costSource="product_default_price";}
+      else if(!variant&&!item.variantCode&&!item.variantName&&Number(product?.unitCost)>0){unitCost=Number(product.unitCost);costSource="product_unit_cost";}
+      const totalCostCny=unitCost!==null?unitCost*qty:0;
+      if(unitCost===null&&qty>0)hasCostData=false;
+      orderCostCny+=totalCostCny;
+      return {...item,unitCost,totalCostCny,costSource,hasCost:unitCost!==null};
+    });
+    return {...order,items,totalCostCny:orderCostCny,hasCostData};
+  });
+}
+
+async function handleOrderReads(request, env, db, headers, url) {
+  const path=url.pathname.replace(/\/+$/,"")||"/";
+  const orders=db.collection("orders");
+  const statuses=["pending","confirmed","shipping","completed","cancelled"];
+  const detail=path.match(/^\/api\/orders\/([^/]+)$/);
+  if(request.method==="GET"&&path==="/api/orders/customer-purchase-stats"){
+    const page=Math.max(1,Number(url.searchParams.get("page"))||1);
+    const limit=Math.max(1,Math.min(100,Number(url.searchParams.get("limit"))||20));
+    const search=String(url.searchParams.get("search")||"").trim().toLowerCase();
+    const rows=await orders.find({status:{$ne:"cancelled"}}).sort({created_at:-1}).toArray();
+    const map=new Map();
+    for(const order of rows){
+      const customerName=String(order.customerName||"Khách lẻ").trim(),customerPhone=String(order.customerPhone||"").trim();
+      const key=customerPhone?"phone:"+customerPhone:"name:"+customerName.toLowerCase();
+      if(!map.has(key))map.set(key,{customerName,customerPhone,orderCount:0,totalQty:0,totalSpent:0,totalPaid:0,totalDebt:0,lastOrderAt:null,productsMap:new Map()});
+      const customer=map.get(key);
+      customer.orderCount++;customer.totalSpent+=Number(order.totalAmount)||0;customer.totalPaid+=Number(order.paidAmount)||0;customer.totalDebt+=Number(order.debt)||0;
+      const orderDate=order.created_at||order.createdAt;
+      if(orderDate&&(!customer.lastOrderAt||new Date(orderDate)>new Date(customer.lastOrderAt)))customer.lastOrderAt=orderDate;
+      for(const item of order.items||[]){
+        const qty=Number(item.qty)||0,price=Number(item.price)||0,productTitle=item.productTitle||item.title||"Sản phẩm",productCode=item.productCode||"",variantName=String(item.variantName||"").trim(),variantCode=String(item.variantCode||"").trim();
+        const productKey=[String(item.productId||""),productCode,variantCode||variantName].join("|");
+        if(!customer.productsMap.has(productKey))customer.productsMap.set(productKey,{productId:item.productId||null,productTitle,productCode,variantName,variantCode,totalQty:0,totalAmount:0,orderCount:0});
+        const product=customer.productsMap.get(productKey);product.totalQty+=qty;product.totalAmount+=Number(item.total)||price*qty;product.orderCount++;customer.totalQty+=qty;
+      }
+    }
+    let customers=Array.from(map.values()).map(c=>{const products=Array.from(c.productsMap.values());return {customerName:c.customerName,customerPhone:c.customerPhone,orderCount:c.orderCount,totalQty:c.totalQty,totalSpent:c.totalSpent,totalPaid:c.totalPaid,totalDebt:c.totalDebt,lastOrderAt:c.lastOrderAt,products,productDetails:products};});
+    if(search)customers=customers.filter(c=>c.customerName.toLowerCase().includes(search)||c.customerPhone.toLowerCase().includes(search));
+    const totalCustomers=customers.length,totalPages=Math.ceil(totalCustomers/limit);
+    return json({success:true,data:customers.slice((page-1)*limit,page*limit),pagination:{page,limit,totalCustomers,totalPages,hasMore:page<totalPages}},200,headers);
+  }
+  if(request.method==="GET"&&path==="/api/orders"){
+    const page=Math.max(Number(url.searchParams.get("page"))||1,1),limit=Math.min(Number(url.searchParams.get("limit"))||20,100),search=String(url.searchParams.get("search")||"").trim(),status=String(url.searchParams.get("status")||"").trim(),fromDate=String(url.searchParams.get("fromDate")||"").trim(),toDate=String(url.searchParams.get("toDate")||"").trim();
+    const filter={},phone=String(url.searchParams.get("phone")||"").trim();
+    if(phone)filter.customerPhone=phone;
+    if(status){if(!statuses.includes(status))return json({success:false,message:"Trạng thái đơn hàng không hợp lệ"},400,headers);filter.status=status;}
+    if(search){const rx=new RegExp(workerEscapeRegex(search),"i");filter.$or=[{code:rx},{customerName:rx},{customerPhone:rx}];}
+    if(fromDate||toDate){
+      const dateFilter={};
+      if(fromDate){const d=new Date(fromDate+"T00:00:00+07:00");if(Number.isNaN(d.getTime()))return json({success:false,message:"Ngày bắt đầu không hợp lệ"},400,headers);dateFilter.$gte=d;}
+      if(toDate){const d=new Date(toDate+"T23:59:59.999+07:00");if(Number.isNaN(d.getTime()))return json({success:false,message:"Ngày kết thúc không hợp lệ"},400,headers);dateFilter.$lte=d;}
+      filter.created_at=dateFilter;
+    }
+    const [rows,total]=await Promise.all([orders.find(filter).sort({created_at:-1}).skip((page-1)*limit).limit(limit).toArray(),orders.countDocuments(filter)]);
+    const enriched=await enrichWorkerOrdersWithCost(rows,db);
+    return json({success:true,orders:enriched,total,page,limit,totalPages:Math.ceil(total/limit),hasMore:page*limit<total},200,headers);
+  }
+  if(request.method==="GET"&&detail){
+    if(!ObjectId.isValid(detail[1]))return json({success:false,message:"ID đơn hàng không hợp lệ"},400,headers);
+    const order=await orders.findOne({_id:new ObjectId(detail[1])});
+    if(!order)return json({success:false,message:"Không tìm thấy đơn hàng"},404,headers);
+    if(order.customerId&&ObjectId.isValid(String(order.customerId))){
+      const customer=await db.collection("customers").findOne({_id:new ObjectId(String(order.customerId))});
+      if(customer)order.customerId=customer;
+    }
+    const [enriched]=await enrichWorkerOrdersWithCost([order],db);
+    return json({success:true,order:enriched},200,headers);
+  }
+  return json({success:false,error:"API_NOT_MIGRATED",path},501,headers);
+}
+
 async function handleOrderOutcome(request,env,db,headers,url) {
   const auth=await requireAdmin(request,env,db.collection("users"));
   if(auth.error) return auth.error;
@@ -2218,6 +2312,10 @@ export default {
       }
       if (path.startsWith("/api/shopee/management/") || path.startsWith("/api/shopee/reviews/") || path.startsWith("/api/shopee/sync-runs/") || (path === "/api/shopee/shops" && request.method === "GET")) {
         if (request.method === "GET") return await handleShopeeReadManagement(request, env, db, headers, url);
+      }
+
+      if (path === "/api/orders" || path.startsWith("/api/orders/")) {
+        if (request.method === "GET") return await handleOrderReads(request, env, db, headers, url);
       }
 
       if (path === "/api/admin/order-outcomes" || path.startsWith("/api/admin/order-outcomes/")) {
