@@ -1,0 +1,79 @@
+name: Cloudflare Worker staging
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "worker.js"
+      - "wrangler.jsonc"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/worker-check.yml"
+  push:
+    branches: [cloudflare-standalone-migration]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Worker
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Bundle Worker
+        run: npx wrangler deploy --dry-run --outdir=.wrangler-build
+
+  deploy-staging:
+    name: Deploy and smoke-test staging
+    if: github.event_name == 'push' && github.ref == 'refs/heads/cloudflare-standalone-migration'
+    needs: build
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Deploy staging Worker
+        run: npx wrangler deploy --config wrangler.jsonc
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Smoke-test Worker runtime and MongoDB
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE_URL="https://nkbike-api-staging.phamdangkhoa0403.workers.dev"
+
+          echo "Checking Worker runtime..."
+          curl --fail --silent --show-error --retry 8 --retry-delay 5 --retry-all-errors \
+            "$BASE_URL/__worker_health"
+
+          echo
+          echo "Checking MongoDB Atlas connectivity..."
+          curl --fail --silent --show-error --retry 8 --retry-delay 5 --retry-all-errors \
+            "$BASE_URL/api/health"
+
+          echo
+          echo "Staging smoke tests passed."

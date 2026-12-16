@@ -1,13 +1,13 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "nkbike",
+  "name": "nkbike-api-staging",
   "main": "worker.js",
   "compatibility_date": "2026-12-16",
   "workers_dev": true,
-  "vars": {
-    "ORIGIN_API_BASE": "https://nkbike.onrender.com"
-  },
   "observability": {
     "enabled": true
-  }
+  },
+  "compatibility_flags": [
+    "nodejs_compat"
+  ]
 }

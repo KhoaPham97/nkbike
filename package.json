@@ -22,6 +22,7 @@
     "https": "^1.0.0",
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^8.16.4",
+    "mongodb": "^6.15.0",
     "morgan": "^1.10.0",
     "mpath": "^0.8.4",
     "multer": "^2.4.0",
