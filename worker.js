@@ -2012,12 +2012,10 @@ async function handleShopeeOrderReturnReceive(request,env,db,headers,url,client)
      allocation.remainingQty-=qty;remaining-=qty;totalQty+=qty;
     }
     if(remaining>0)throw new Error("Không thể phân bổ đủ hàng hoàn: "+String(item.variantName||""));
+    await db.collection("products").updateOne({_id:pid},{$set:{variants,qty:product.qty,updated_at:new Date()}},{session});
     item.returnedQty=returnedQty+needReturn;
    }
    if(totalQty<=0)throw new Error("Đơn không còn số lượng nào cần tiếp nhận hoàn.");
-   await db.collection("products").updateOne({_id:{$in:[...new Set(returnAllocations.map(x=>x.productId))]}},{$set:{updated_at:new Date()}},{session}).catch(()=>{});
-   const productIds=[...new Set(returnAllocations.map(x=>String(x.productId)))];
-   for(const productId of productIds){const pid=ObjectId.isValid(productId)?new ObjectId(productId):productId;const product=await db.collection("products").findOne({_id:pid},{session});if(product){const variantUpdates={};for(let idx=0;idx<(product.variants||[]).length;idx++)variantUpdates["variants."+idx]=product.variants[idx];await db.collection("products").updateOne({_id:pid},{$set:{variants:product.variants,qty:product.qty,updated_at:new Date()}},{session});}}
    const allReturned=(fresh.items||[]).filter(x=>x.mappingStatus==="mapped"&&x.allowStockDeduction===true&&x.productId&&x.variantCode).every(x=>Number(x.returnedQty||0)>=Number(x.deductedQty||0));
    fresh.returnedQty=Number(fresh.returnedQty||0)+totalQty;fresh.returnReceived=allReturned;fresh.stockReturnedAt=new Date();fresh.updatedAt=new Date();
    await orders.updateOne({_id:fresh._id},{$set:{items:fresh.items,returnedQty:fresh.returnedQty,returnReceived:fresh.returnReceived,stockReturnedAt:fresh.stockReturnedAt,updatedAt:fresh.updatedAt}},{session});
