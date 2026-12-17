@@ -3426,7 +3426,15 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
         const result = await runWorkerShopeeDocumentPoll(env, db, scheduledTime);
         console.log("[Worker Cron] Shopee document poll:", JSON.stringify(result));
       }
-      if (minute === 0 && hour % 6 === 0) {
+
+      if (minute === 1 && hour === 1) {
+        const vietnamTime = new Date(new Date(scheduledTime).getTime() + 7 * 60 * 60 * 1000);
+        if (vietnamTime.getUTCDate() === 2) {
+          const documentResult = await runWorkerShopeeMonthlyDocuments(env, db, scheduledTime);
+          console.log("[Worker Cron] Shopee monthly documents:", JSON.stringify(documentResult));
+        }
+      }
+      if (minute === 1 && hour % 6 === 0) {
         const reviewResult = await runWorkerShopeeReviewSync(env, db, scheduledTime);
         console.log("[Worker Cron] Shopee review sync:", JSON.stringify(reviewResult));
       }
@@ -3435,11 +3443,6 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
     if (cronExpression === "0 1 * * *") {
       const result = await runWorkerLowStockAlert(env, db, scheduledTime);
       console.log("[Worker Cron] Low stock alert:", JSON.stringify(result));
-      const vietnamTime = new Date(new Date(scheduledTime).getTime() + 7 * 60 * 60 * 1000);
-      if (vietnamTime.getUTCDate() === 2) {
-        const documentResult = await runWorkerShopeeMonthlyDocuments(env, db, scheduledTime);
-        console.log("[Worker Cron] Shopee monthly documents:", JSON.stringify(documentResult));
-      }
       const startedAt = new Date();
       const dayKey = new Date(scheduledTime).toISOString().slice(0, 10);
       const runId = "inventory-reservation:" + dayKey;
@@ -3551,7 +3554,7 @@ export default {
           { id: "shopee_auto_review", name: "Tự động trả lời đánh giá", cron: "* * * * * · theo interval đã cấu hình", timezone: "UTC", enabled: autoReviewSettings?.enabled === true },
           { id: "shopee_review_sync", name: "Đồng bộ đánh giá (6 giờ/lần)", cron: "* * * * * · chạy khi phút 00 và giờ chia hết cho 6", timezone: "UTC" },
           { id: "shopee_document_poll", name: "Kiểm tra chứng từ", cron: "* * * * * · thực thi mỗi 2 phút", timezone: "UTC" },
-          { id: "shopee_monthly_documents", name: "Tạo chứng từ tháng trước (ngày 2 Việt Nam)", cron: "0 1 * * *", timezone: "UTC" },
+          { id: "shopee_monthly_documents", name: "Tạo chứng từ tháng trước (08:01 ngày 2 Việt Nam)", cron: "* * * * * · điều kiện 08:01 ngày 2 Việt Nam", timezone: "UTC" },
           { id: "low_stock_alert", name: "Cảnh báo tồn kho Zalo", cron: "0 1 * * *", timezone: "UTC" },
           { id: "inventory_reservation_reconciliation", name: "Đối soát giữ hàng", cron: "0 1 * * *", timezone: "UTC" }
         ];
