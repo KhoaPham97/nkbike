@@ -4056,9 +4056,22 @@ async function runWorkerCronTask(db, job, runId, scheduledTime, task) {
   }
 }
 
+async function applyFiveMinuteCronRollout(db) {
+  const settings = db.collection("worker_cron_settings");
+  const marker = await settings.findOne({ _id: "__five_minute_rollout" });
+  if (marker?.applied === true) return;
+  const jobIds = ["shopee_order_sync","shopee_auto_stock","shopee_stock_sync","shopee_auto_review","shopee_review_sync","shopee_document_poll","shopee_monthly_documents","low_stock_alert","inventory_reservation_reconciliation"];
+  await settings.bulkWrite(jobIds.map(jobId => ({ updateOne: { filter: { _id: jobId }, update: { $set: { jobId, intervalMinutes: 5, updatedAt: new Date(), rollout: "five-minute-test" } }, upsert: true } })));
+  await Promise.all([
+    db.collection("shopeeautostocksettings").updateOne({ _id: "SHOPEE_AUTO_STOCK" }, { $set: { intervalMinutes: 5 } }),
+    db.collection("shopeestocksyncsettings").updateOne({ _id: "global" }, { $set: { intervalMinutes: 5 } }),
+    db.collection("shopeeautoreviewsettings").updateOne({ _id: "global" }, { $set: { intervalMinutes: 5 } }),
+  ]);
+  await settings.updateOne({ _id: "__five_minute_rollout" }, { $set: { applied: true, appliedAt: new Date(), jobIds } }, { upsert: true });
+}
 async function workerCronIntervalDue(db, jobId, scheduledTime, fallbackMinutes) {
   const setting = await db.collection("worker_cron_settings").findOne({ _id: jobId });
-  const intervalMinutes = 5;
+  const intervalMinutes = Math.max(5, Number(setting?.intervalMinutes) || fallbackMinutes);
   const latest = await db.collection("worker_cron_runs").find({ job: jobId, status: { $in: ["success", "partial", "failed", "blocked"] } }).sort({ finishedAt: -1, scheduledTime: -1 }).limit(1).next();
   const lastRunAt = latest?.finishedAt || latest?.scheduledTime || null;
   return { due: !lastRunAt || scheduledTime - new Date(lastRunAt).getTime() >= intervalMinutes * 60000, intervalMinutes };
@@ -4070,13 +4083,13 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
     await client.connect();
     const db = client.db("nhatkhang");
     const time = new Date(scheduledTime);
-    const minute = time.getUTCMinutes(), hour = time.getUTCHours();
     const minuteKey = time.toISOString().slice(0, 16);
     if (cronExpression === "*/5 * * * *") {
+      await applyFiveMinuteCronRollout(db);
       const orderSyncDue = await workerCronIntervalDue(db, "shopee_order_sync", scheduledTime, 5);
       if (orderSyncDue.due) await runWorkerCronTask(db, "shopee_order_sync", "shopee-order-sync:" + minuteKey, scheduledTime, () => runWorkerShopeeOrderSync(env, db, scheduledTime));
       const stockSyncSettings = await db.collection("shopeestocksyncsettings").findOne({ _id: "global" });
-      const stockSyncIntervalMinutes = 5;
+      const stockSyncIntervalMinutes = Math.max(5, Number(stockSyncSettings?.intervalMinutes) || 5);
       const stockSyncLastRunAt = stockSyncSettings?.lastRunAt ? new Date(stockSyncSettings.lastRunAt).getTime() : 0;
       if (stockSyncSettings?.enabled === true && scheduledTime - stockSyncLastRunAt >= stockSyncIntervalMinutes * 60000) {
         await runWorkerCronTask(db, "shopee_stock_sync", "shopee-stock-sync:" + minuteKey, scheduledTime, () => runWorkerShopeeStockSync(env, db, scheduledTime));
@@ -4085,7 +4098,7 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
       // Read auto-stock settings first. Do not create noisy "skipped" history rows
       // while disabled or while the configured interval has not elapsed.
       const autoStockSettings = await db.collection("shopeeautostocksettings").findOne({ _id: "SHOPEE_AUTO_STOCK" });
-      const autoStockIntervalMinutes = 5;
+      const autoStockIntervalMinutes = Math.max(5, Number(autoStockSettings?.intervalMinutes) || 5);
       const autoStockLastRunAt = autoStockSettings?.lastRunAt ? new Date(autoStockSettings.lastRunAt).getTime() : 0;
       if (autoStockSettings?.enabled === true && scheduledTime - autoStockLastRunAt >= autoStockIntervalMinutes * 60000) {
         await runWorkerCronTask(db, "shopee_auto_stock", "shopee-auto-stock:" + minuteKey, scheduledTime, async () => {
@@ -4099,7 +4112,7 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
 
       // Auto-review only writes a run record when enabled and due.
       const autoReviewSettings = await db.collection("shopeeautoreviewsettings").findOne({ _id: "global" });
-      const autoReviewIntervalMs = 5 * 60000;
+      const autoReviewIntervalMs = Math.max(5, Number(autoReviewSettings?.intervalMinutes) || 5) * 60000;
       const autoReviewLastRunAt = autoReviewSettings?.lastRunAt ? new Date(autoReviewSettings.lastRunAt).getTime() : 0;
       if (autoReviewSettings?.enabled === true && scheduledTime - autoReviewLastRunAt >= autoReviewIntervalMs) {
         await runWorkerCronTask(db, "shopee_auto_review", "shopee-auto-review:" + minuteKey, scheduledTime, async () => {
