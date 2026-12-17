@@ -3794,7 +3794,8 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
       if (minute === 1 && hour === 1) {
         const vietnamTime = new Date(time.getTime() + 7 * 60 * 60 * 1000);
         if (vietnamTime.getUTCDate() === 2) {
-          const monthKey = time.toISOString().slice(0, 7);
+          const previousMonth = new Date(Date.UTC(vietnamTime.getUTCFullYear(), vietnamTime.getUTCMonth() - 1, 1));
+          const monthKey = previousMonth.getUTCFullYear() + "-" + String(previousMonth.getUTCMonth() + 1).padStart(2, "0");
           await runWorkerCronTask(db, "shopee_monthly_documents", "shopee-monthly-documents:" + monthKey, scheduledTime, () => runWorkerShopeeMonthlyDocuments(env, db, scheduledTime));
         }
       }
@@ -3915,7 +3916,18 @@ export default {
         ];
         const latest = new Map();
         for (const run of runs) if (!latest.has(run.job)) latest.set(run.job, run);
-        return json({ success: true, worker: "nkbike-api-staging", timezone: "UTC", vietnamTimezone: "Asia/Ho_Chi_Minh", jobs: jobs.map(job => ({ enabled: true, ...job, latest: latest.get(job.id) || null })), recentRuns: runs.slice(0, 50), checkedAt: new Date() }, 200, headers);
+        const enrichedJobs = jobs.map(job => {
+          const run = latest.get(job.id) || null;
+          const errorParts = [];
+          if (run?.errorMessage || run?.error) errorParts.push(String(run.errorMessage || run.error));
+          if (Array.isArray(run?.errorDetails)) errorParts.push(...run.errorDetails.map(item => typeof item === "string" ? item : (item.message || JSON.stringify(item))));
+          if (Array.isArray(run?.result?.errors)) errorParts.push(...run.result.errors.map(item => typeof item === "string" ? item : (item.error || item.message || JSON.stringify(item))));
+          if (run?.result?.delivery?.error) errorParts.push(String(run.result.delivery.error));
+          if (Array.isArray(run?.result?.results)) for (const item of run.result.results) if (item?.status === "failed" || item?.error || item?.message) errorParts.push(item.error || item.message || JSON.stringify(item));
+          return { enabled: true, ...job, latest: run ? { ...run, errorMessage: [...new Set(errorParts)].join("\\n") || null } : null };
+        });
+        const failedRuns = runs.filter(run => ["failed", "partial", "blocked"].includes(run.status));
+        return json({ success: true, worker: "nkbike-api-staging", timezone: "UTC", vietnamTimezone: "Asia/Ho_Chi_Minh", jobs: enrichedJobs, summary: { total: jobs.length, failed: failedRuns.filter(run => run.status === "failed").length, partial: failedRuns.filter(run => run.status === "partial").length, blocked: failedRuns.filter(run => run.status === "blocked").length, running: runs.filter(run => run.status === "running").length }, recentRuns: runs.slice(0, 50).map(run => ({ ...run, errorMessage: run.errorMessage || run.error || null })), checkedAt: new Date() }, 200, headers);
       }
       if (path === "/api/shopee/callback" && request.method === "GET") return await workerShopeeCallback(request,env,db,headers,url);
       if (path === "/api/shopee/chat/review-tasks" || /^\/api\/shopee\/chat\/review-tasks\/[^/]+$/.test(path)) return await handleShopeeReturns(request,env,db,headers,url,client);
