@@ -3718,7 +3718,7 @@ export default {
         return json({ success: true, worker: "nkbike-api-staging", timezone: "UTC", vietnamTimezone: "Asia/Ho_Chi_Minh", jobs: jobs.map(job => ({ enabled: true, ...job, latest: latest.get(job.id) || null })), recentRuns: runs.slice(0, 50), checkedAt: new Date() }, 200, headers);
       }
       if (path === "/api/shopee/callback" && request.method === "GET") return await workerShopeeCallback(request,env,db,headers,url);
-      if (path === "/api/shopee/chat/review-tasks" || /^\\/api\\/shopee\\/chat\\/review-tasks\\/[^/]+$/.test(path)) return await handleShopeeReturns(request,env,db,headers,url,client);
+      if (path === "/api/shopee/chat/review-tasks" || /^\/api\/shopee\/chat\/review-tasks\/[^/]+$/.test(path)) return await handleShopeeReturns(request,env,db,headers,url,client);
       if (path.startsWith("/api/shopee/chat/")) return await handleShopeeChat(request,env,db,headers,url);
       if (["/api/shopee/reviews","/api/shopee/reviews/all","/api/shopee/reviews/auto-reply/history"].includes(path) && request.method === "GET") return await handleShopeeCoreWrites(request,env,db,headers,url);
       if (path.startsWith("/api/shopee/returns/") || path === "/api/shopee/returns") return await handleShopeeReturns(request,env,db,headers,url,client);
