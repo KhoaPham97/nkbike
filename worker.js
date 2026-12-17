@@ -2868,6 +2868,7 @@ export default {
         if (request.method === "GET") return await handleShopeeStockRead(request, env, db, headers, url);
       }
       if (path === "/api/shopee/callback" && request.method === "GET") return await workerShopeeCallback(request,env,db,headers,url);
+      if (path.startsWith("/api/shopee/chat/")) return await handleShopeeChat(request,env,db,headers,url);
       if (path.startsWith("/api/shopee/management/") || path.startsWith("/api/shopee/reviews/") || path.startsWith("/api/shopee/sync-runs/") || (path === "/api/shopee/shops" && request.method === "GET")) {
         if (request.method === "GET") return await handleShopeeReadManagement(request, env, db, headers, url);
       }
