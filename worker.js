@@ -2982,7 +2982,7 @@ export default {
       if (/^\/api\/shopee\/orders\/[^/]+\/stock\/(preview|reserve|deduct|release)$/.test(path) && request.method === "POST") return await handleShopeeStockActions(request,env,db,headers,url,client);
       if (path.startsWith("/api/shopee/") && ["POST","PUT","PATCH","DELETE","GET"].includes(request.method)) {
         if (path === "/api/shopee/orders" && request.method === "GET") return await handleShopeeOrderReads(request,env,db,headers,url);
-        if (path.startsWith("/api/shopee/management/products") || path.startsWith("/api/shopee/stock-sync/") || path.startsWith("/api/shopee/rawdata-backfill/") || ["POST","PUT","PATCH","DELETE"].includes(request.method) || path==="/api/shopee/orders/sync" || path==="/api/shopee/sync-runs/run" || /^\/api\/shopee\/orders\/[^/]+$/.test(path)) return await handleShopeeCoreWrites(request,env,db,headers,url);
+        if (path.startsWith("/api/shopee/management/products") || path.startsWith("/api/shopee/stock-sync/") || path.startsWith("/api/shopee/rawdata-backfill/") || path.startsWith("/api/shopee/revenue/") || path.startsWith("/api/shopee/documents") || ["POST","PUT","PATCH","DELETE"].includes(request.method) || path==="/api/shopee/orders/sync" || path==="/api/shopee/sync-runs/run" || /^\/api\/shopee\/orders\/[^/]+$/.test(path)) return await handleShopeeCoreWrites(request,env,db,headers,url);
       }
 
       if (path === "/api/orders" || path.startsWith("/api/orders/")) {
