@@ -2489,6 +2489,31 @@ async function handleVehicleMutations(request,env,db,headers,url) {
  return json({success:false,error:"API_NOT_MIGRATED",path},501,headers);
 }
 
+
+async function handleUserMutations(request,env,db,headers,url) {
+ const auth=await requireAdmin(request,env,db.collection("users"));if(auth.error)return auth.error;
+ const users=db.collection("users"),path=url.pathname.replace(/\\/+$/,"")||"/",m=path.match(/^\\/api\\/user\\/([^/]+)\\/admin$/),body=await request.json().catch(()=>({}));
+ if(m&&request.method==="DELETE"){
+  if(!ObjectId.isValid(m[1]))return json({success:false,message:"ID người dùng không hợp lệ"},400,headers);
+  if(String(auth.user._id)===m[1])return json({success:false,message:"Không thể tự xóa tài khoản đang đăng nhập"},409,headers);
+  const r=await users.deleteOne({_id:new ObjectId(m[1])});return r.deletedCount?json({success:true,message:"User removed"},200,headers):json({success:false,message:"Không tìm thấy user"},404,headers);
+ }
+ if(m&&request.method==="PATCH"){
+  if(!ObjectId.isValid(m[1]))return json({success:false,message:"ID người dùng không hợp lệ"},400,headers);
+  const allowed=["name","surname","username","email","address1","address2","country","city","role","memberShip","language","contactNum","status"];
+  const set={updatedAt:new Date()};for(const k of allowed)if(body[k]!==undefined)set[k]=body[k];
+  const r=await users.findOneAndUpdate({_id:new ObjectId(m[1])},{$set:set},{returnDocument:"after"});if(!r)return json({success:false,message:"Không tìm thấy user"},404,headers);delete r.password;delete r.tokens;delete r.location;return json(r,200,headers);
+ }
+ if(path==="/api/admin/change-password"&&request.method==="PUT"){
+  const current=String(body.currentPassword||body.oldPassword||""),next=String(body.newPassword||body.password||"");
+  if(next.length<8)return json({success:false,message:"Mật khẩu mới phải có ít nhất 8 ký tự"},400,headers);
+  if(!await bcrypt.compare(current,auth.user.password||""))return json({success:false,message:"Mật khẩu hiện tại không đúng"},401,headers);
+  const hash=await bcrypt.hash(next,12);await users.updateOne({_id:auth.user._id},{$set:{password:hash,tokens:[],updatedAt:new Date()}});
+  return json({success:true,message:"Đổi mật khẩu thành công. Hãy đăng nhập lại."},200,headers);
+ }
+ return json({success:false,error:"API_NOT_MIGRATED",path},501,headers);
+}
+
 async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
   if (cronExpression !== "17 20 * * *") {
     console.warn("[Worker Cron] No handler registered for cron:", cronExpression);
@@ -2634,6 +2659,9 @@ export default {
 
       if ((path === "/api/users" || path.startsWith("/api/user/")) && request.method === "GET") {
         return await handleUsers(request, env, db, headers, url);
+      }
+      if (path.startsWith("/api/user/") && ["PATCH","DELETE"].includes(request.method) || path === "/api/admin/change-password" && request.method === "PUT") {
+        return await handleUserMutations(request,env,db,headers,url);
       }
 
       if ((path === "/api/products" && ["POST","PATCH"].includes(request.method)) || (/^\/api\/products\/[^/]+$/.test(path) && request.method === "DELETE")) {
