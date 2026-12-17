@@ -3136,9 +3136,10 @@ async function workerShopeeReplyComment(env,shop,commentList) {
    // while only partner/authentication fields belong in the query string.
   const res=await fetch(u.toString(),{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(payload),signal:AbortSignal.timeout(30000)});
   const data=await res.json().catch(()=>({}));
-  if(!res.ok||data.error){
+  if(!res.ok||data.error||data.message==="There is no any param in query."){
     const requestId=String(data.request_id||data.requestId||"");
-    throw new Error(String(data.message||data.msg||data.error||"Shopee reply_comment failed")+" [endpoint="+path+"; method=POST; HTTP="+res.status+"; request_id="+(requestId||"n/a")+"]");
+    const queryKeys=[...u.searchParams.keys()].filter(k=>!["access_token","sign"].includes(k)).join(",");
+    throw new Error(String(data.message||data.msg||data.error||"Shopee reply_comment failed")+" [endpoint="+path+"; method=POST; HTTP="+res.status+"; request_id="+(requestId||"n/a")+"; query_keys="+queryKeys+"; body_keys="+Object.keys(payload).join(",")+"]");
   }
   return data;
 }
