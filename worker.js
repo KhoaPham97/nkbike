@@ -1094,6 +1094,109 @@ async function handleInventoryRead(request, env, db, headers, url) {
 
 
 
+async function handleInventoryMutations(request, env, db, client, headers, url) {
+  const auth = await requireAdmin(request, env, db.collection("users"));
+  if (auth.error) return auth.error;
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  const body = await request.json().catch(() => ({}));
+  const now = new Date();
+  const userId = auth.user?._id && ObjectId.isValid(String(auth.user._id)) ? new ObjectId(String(auth.user._id)) : null;
+  const products = db.collection("products"), batches = db.collection("inventorybatches");
+  const histories = db.collection("inventoryhistories"), receipts = db.collection("inventory_receipts");
+  const drafts = db.collection("importdrafts");
+  const n = value => { const x = Number(value); return Number.isFinite(x) ? x : 0; };
+  const s = value => String(value ?? "").trim();
+  const valid = value => ObjectId.isValid(String(value || ""));
+  const getProduct = id => valid(id) ? products.findOne({_id:new ObjectId(String(id))}) : null;
+  const variantOf = (product, code, name) => {
+    const vs = Array.isArray(product.variants) ? product.variants : [], c=s(code), nm=s(name);
+    if (!vs.length) { if(c||nm) throw new Error("Sản phẩm không có phân loại."); return null; }
+    const found = c ? vs.filter(v=>s(v.variantCode).toUpperCase()===c.toUpperCase()) : nm ? vs.filter(v=>s(v.name).toLowerCase()===nm.toLowerCase()) : [];
+    if(found.length!==1) throw new Error(c?"Mã Variant không tồn tại hoặc bị trùng.":nm?"Tên Variant không tồn tại hoặc bị trùng; vui lòng dùng mã Variant.":"Sản phẩm có phân loại, cần chọn Variant.");
+    if(c&&nm&&s(found[0].name)!==nm) throw new Error("Tên Variant và mã Variant không khớp.");
+    return found[0];
+  };
+  const normalize = async items => {
+    if(!Array.isArray(items)||!items.length) throw new Error("Vui lòng thêm ít nhất một sản phẩm.");
+    const out=[];
+    for(const x of items){const p=await getProduct(x.productId);if(!p)throw new Error("Không tìm thấy sản phẩm "+s(x.productId));
+      const qty=n(x.qty),unitCost=n(x.unitCost);if(!Number.isSafeInteger(qty)||qty<=0)throw new Error("Số lượng nhập phải là số nguyên dương.");if(unitCost<0)throw new Error("Giá vốn không được âm.");
+      const v=variantOf(p,x.variantCode,x.variantName);out.push({product:p,productId:p._id,productTitle:p.title||p.name||"",productCode:p.code||p.productCode||p.sku||"",variantName:v?.name||"",variantCode:v?.variantCode||"",qty,unitCost,total:qty*unitCost});}
+    return out;
+  };
+  const createReceipt = async (items,supplier="",note="",draftId=null) => {
+    const session=client.startSession();let result=null;
+    try{await session.withTransaction(async()=>{
+      if(draftId){if(!valid(draftId)||!await drafts.findOne({_id:new ObjectId(String(draftId)),status:"draft"},{session}))throw new Error("Phiếu nháp đã được nhập hoặc không tồn tại.");}
+      const rows=await normalize(items),prefix="NK"+String(now.getFullYear()).slice(-2)+String(now.getMonth()+1).padStart(2,"0")+String(now.getDate()).padStart(2,"0");
+      const last=await receipts.findOne({code:{$regex:"^"+prefix}},{sort:{code:-1},projection:{code:1},session});
+      const code=prefix+String((Number(String(last?.code||"").slice(prefix.length))||0)+1).padStart(3,"0");
+      const receiptItems=[],links=[];let totalQty=0,totalAmount=0;
+      for(let i=0;i<rows.length;i++){const x=rows[i],p=await products.findOne({_id:x.productId},{session});if(!p)throw new Error("Sản phẩm không còn tồn tại.");
+        const v=variantOf(p,x.variantCode,x.variantName),before=n(v?v.qty:p.qty),after=before+x.qty,set={qty:n(p.qty)+x.qty,updated_at:now};
+        if(v){const vi=p.variants.indexOf(v);set["variants."+vi+".qty"]=after;set["variants."+vi+".unitCost"]=x.unitCost;}else set.unitCost=x.unitCost;
+        await products.updateOne({_id:p._id},{$set:set},{session});
+        receiptItems.push({productId:p._id,productTitle:x.productTitle,productCode:x.productCode,variantName:x.variantName,variantCode:x.variantCode,qty:x.qty,unitCost:x.unitCost,total:x.total});totalQty+=x.qty;totalAmount+=x.total;
+        const h=await histories.insertOne({type:"import",referenceType:"InventoryReceipt",referenceId:null,referenceCode:code,productId:p._id,productTitle:x.productTitle,productCode:x.productCode,variantName:x.variantName,variantCode:x.variantCode,qty:x.qty,beforeQty:before,afterQty:after,unitCost:x.unitCost,note:s(note)||("Nhập kho "+code),createdBy:userId,created_at:now},{session});
+        const batchCode=code+"-"+String(i+1).padStart(3,"0"),b=await batches.insertOne({batchCode,productId:p._id,productTitle:x.productTitle,productCode:x.productCode,variantName:x.variantName,variantCode:x.variantCode,importDate:now,importQty:x.qty,remainingQty:x.qty,reservedQty:0,unitCost:x.unitCost,importReceiptId:null,importHistoryId:h.insertedId,source:"IMPORT",sourceConfidence:"high",note:s(note),createdBy:userId,isActive:true,createdAt:now,updatedAt:now},{session});
+        links.push({historyId:h.insertedId,batchId:b.insertedId,batchCode});}
+      const doc={code,supplier:s(supplier),note:s(note),items:receiptItems,totalQty,totalAmount,status:"completed",createdBy:userId,created_at:now,updated_at:now},ins=await receipts.insertOne(doc,{session});
+      for(const x of links){await histories.updateOne({_id:x.historyId},{$set:{referenceId:ins.insertedId,batchId:x.batchId,batchCode:x.batchCode}},{session});await batches.updateOne({_id:x.batchId},{$set:{importReceiptId:ins.insertedId}},{session});}
+      if(draftId){const r=await drafts.updateOne({_id:new ObjectId(String(draftId)),status:"draft"},{$set:{status:"completed",receiptId:ins.insertedId,completedAt:now,updatedBy:userId,updatedAt:now}},{session});if(r.modifiedCount!==1)throw new Error("Phiếu nháp đã được xử lý bởi yêu cầu khác.");}
+      result={...doc,_id:ins.insertedId};
+    });return result;}finally{await session.endSession();}
+  };
+  if(path==="/api/inventory/import-drafts"&&request.method==="POST"){
+    try{const rows=await normalize(body.items||[]),items=rows.map(x=>({productId:x.productId,productTitle:x.productTitle,productCode:x.productCode,thumbnail:"",variantName:x.variantName,variantCode:x.variantCode,qty:x.qty,unitCost:x.unitCost,total:x.total,currentQty:0})),totalQty=items.reduce((a,x)=>a+x.qty,0),totalAmount=items.reduce((a,x)=>a+x.total,0),code="NKD"+now.getFullYear().toString().slice(-2)+String(now.getMonth()+1).padStart(2,"0")+String(now.getDate()).padStart(2,"0")+new ObjectId().toString().slice(-5).toUpperCase(),doc={code,supplier:s(body.supplier),note:s(body.note),items,totalQty,totalAmount,status:"draft",createdBy:userId,updatedBy:userId,createdAt:now,updatedAt:now},r=await drafts.insertOne(doc);return json({success:true,message:"Đã lưu phiếu nhập nháp",draft:{...doc,_id:r.insertedId}},201,headers);}catch(e){return json({success:false,message:e.message},400,headers);}
+  }
+  const dm=path.match(/^\/api\/inventory\/import-drafts\/([^/]+)$/);
+  if(dm&&["PUT","DELETE"].includes(request.method)){
+    if(!valid(dm[1]))return json({success:false,message:"ID phiếu nháp không hợp lệ"},400,headers);const id=new ObjectId(dm[1]);
+    if(request.method==="DELETE"){const r=await drafts.deleteOne({_id:id,status:"draft"});return r.deletedCount?json({success:true,message:"Đã xóa phiếu nháp"},200,headers):json({success:false,message:"Phiếu không tồn tại hoặc đã nhập kho, không thể xóa"},404,headers);}
+    try{const rows=await normalize(body.items||[]),items=rows.map(x=>({productId:x.productId,productTitle:x.productTitle,productCode:x.productCode,thumbnail:"",variantName:x.variantName,variantCode:x.variantCode,qty:x.qty,unitCost:x.unitCost,total:x.total,currentQty:0})),totalQty=items.reduce((a,x)=>a+x.qty,0),totalAmount=items.reduce((a,x)=>a+x.total,0),r=await drafts.findOneAndUpdate({_id:id,status:"draft"},{$set:{supplier:s(body.supplier),note:s(body.note),items,totalQty,totalAmount,updatedBy:userId,updatedAt:now}},{returnDocument:"after"}),doc=r?.value||r;return doc?json({success:true,message:"Đã cập nhật phiếu nháp",draft:doc},200,headers):json({success:false,message:"Phiếu nháp không tồn tại hoặc đã nhập kho"},404,headers);}catch(e){return json({success:false,message:e.message},400,headers);}
+  }
+  if((path==="/api/inventory"||path==="/api/inventory/batch-import-multiple")&&request.method==="POST"||path==="/api/inventory-batch/import-multiple"&&request.method==="POST"){
+    try{const receipt=await createReceipt(body.items,body.supplier,body.note,body.draftId||null);return json({success:true,message:"Nhập kho và tạo lô hàng thành công",receipt,data:{receipt}},201,headers);}catch(e){return json({success:false,message:e.message||"Không thể nhập kho"},400,headers);}
+  }
+  if(path==="/api/inventory-batch/import"&&request.method==="POST"){
+    try{const receipt=await createReceipt([{productId:body.productId,variantName:body.variantName,variantCode:body.variantCode,qty:body.qty,unitCost:body.unitCost}],body.supplier,body.note),batch=await batches.findOne({importReceiptId:receipt._id});return json({success:true,message:"Nhập lô hàng thành công",data:{receipt,batch}},201,headers);}catch(e){return json({success:false,message:e.message},400,headers);}
+  }
+  if(["/api/inventory/sync-zero-costs","/api/inventory-batch/sync-costs","/api/inventory-history/sync-costs"].includes(path)&&request.method==="POST"){
+    const target=path.includes("inventory-history")?histories:batches,rows=await target.find({$or:[{unitCost:{$exists:false}},{unitCost:null},{unitCost:0}]}).limit(10000).toArray();let updated=0,skipped=0;
+    for(const row of rows){const p=await getProduct(row.productId);if(!p){skipped++;continue;}const vs=p.variants||[],code=s(row.variantCode),name=s(row.variantName);let v=code?vs.find(x=>s(x.variantCode).toUpperCase()===code.toUpperCase()):null;if(!v&&name){const m=vs.filter(x=>s(x.name)===name);if(m.length===1)v=m[0];}const cost=n(v?.unitCost||v?.defaultPrice||p.unitCost);if(cost>0){await target.updateOne({_id:row._id},{$set:{unitCost:cost}});updated++;}else skipped++;}
+    return json({success:true,message:"Đồng bộ giá vốn hoàn tất",summary:{total:rows.length,updated,skipped}},200,headers);
+  }
+  if(path==="/api/inventory-batch/sync-variants-by-code"&&request.method==="POST"){
+    const rows=await batches.find({isActive:{$ne:false},variantCode:{$nin:["",null]}}).toArray();let updated=0,skipped=0;
+    for(const b of rows){const p=await getProduct(b.productId),v=(p?.variants||[]).find(x=>s(x.variantCode).toUpperCase()===s(b.variantCode).toUpperCase());if(v&&s(v.name)!==s(b.variantName)){await batches.updateOne({_id:b._id},{$set:{variantName:v.name,updatedAt:now}});await histories.updateMany({batchId:b._id},{$set:{variantName:v.name}});updated++;}else skipped++;}
+    return json({success:true,message:"Đồng bộ Variant theo mã hoàn tất",summary:{total:rows.length,updated,skipped}},200,headers);
+  }
+  const im=path.match(/^\/api\/inventory-batch\/([^/]+)\/variant-identity$/);
+  if(im&&request.method==="PATCH"){
+    if(!valid(im[1]))return json({success:false,message:"Mã lô không hợp lệ"},400,headers);const b=await batches.findOne({_id:new ObjectId(im[1])});if(!b)return json({success:false,message:"Không tìm thấy lô nhập"},404,headers);const name=s(body.variantName),code=s(body.variantCode),p=await getProduct(b.productId);if(!p)return json({success:false,message:"Không tìm thấy sản phẩm của lô"},404,headers);if(Boolean(name)!==Boolean(code))return json({success:false,message:"Phải nhập đồng thời tên và mã Variant."},400,headers);if((p.variants||[]).length&&p.variants.filter(v=>s(v.name)===name&&s(v.variantCode)===code).length!==1)return json({success:false,message:"Tên và mã Variant phải khớp chính xác một phân loại."},400,headers);await batches.updateOne({_id:b._id},{$set:{variantName:name,variantCode:code,updatedAt:now}});await histories.updateMany({batchId:b._id},{$set:{variantName:name,variantCode:code}});if(b.importReceiptId)await receipts.updateOne({_id:b.importReceiptId},{$set:{"items.$[item].variantName":name,"items.$[item].variantCode":code}},{arrayFilters:[{"item.productId":b.productId,"item.variantName":b.variantName}]});return json({success:true,message:"Đã cập nhật tên và mã Variant cho lô.",batch:{_id:b._id,variantName:name,variantCode:code}},200,headers);
+  }
+  const rm=path.match(/^\/api\/inventory-batch\/([^/]+)\/remaining$/);
+  if(rm&&request.method==="PATCH"){
+    if(!valid(rm[1]))return json({success:false,message:"Mã lô không hợp lệ"},400,headers);const qty=Number(body.remainingQty),note=s(body.note);if(!Number.isSafeInteger(qty)||qty<0||!note)return json({success:false,message:"Tồn mới phải là số nguyên không âm và cần lý do điều chỉnh."},400,headers);const session=client.startSession();let data;
+    try{await session.withTransaction(async()=>{const b=await batches.findOne({_id:new ObjectId(rm[1])},{session});if(!b||b.isActive===false)throw new Error("Không tìm thấy lô hoặc lô đã ngừng hoạt động");const p=await products.findOne({_id:b.productId},{session});if(!p)throw new Error("Không tìm thấy sản phẩm");const v=variantOf(p,b.variantCode,b.variantName),before=n(b.remainingQty),delta=qty-before,newProduct=n(p.qty)+delta,newVariant=v?n(v.qty)+delta:null;if(newProduct<0||newVariant!==null&&(newVariant<n(v.reservedQty)||newVariant<0))throw new Error("Tồn mới thấp hơn số đang giữ hoặc bị âm");const set={qty:newProduct,updated_at:now};if(v)set["variants."+p.variants.indexOf(v)+".qty"]=newVariant;await products.updateOne({_id:p._id},{$set:set},{session});await batches.updateOne({_id:b._id},{$set:{remainingQty:qty,note:[b.note,"Điều chỉnh "+before+" → "+qty+": "+note].filter(Boolean).join(" | "),updatedAt:now}},{session});if(delta)await histories.insertOne({type:"adjustment",referenceType:"InventoryBatch",referenceId:b._id,referenceCode:b.batchCode,productId:p._id,productTitle:p.title||"",productCode:p.code||"",variantName:b.variantName||"",variantCode:b.variantCode||"",batchId:b._id,batchCode:b.batchCode,qty:delta,beforeQty:n(p.qty),afterQty:newProduct,unitCost:n(b.unitCost),note,createdBy:userId,rollback:false,created_at:now},{session});data={batchId:b._id,oldBatchQty:before,newBatchQty:qty,oldProductQty:n(p.qty),newProductQty:newProduct};});return json({success:true,message:"Điều chỉnh tồn kho thành công",data},200,headers);}catch(e){return json({success:false,message:e.message},400,headers);}finally{await session.endSession();}
+  }
+  const am=path.match(/^\/api\/inventory-batch\/products\/([^/]+)\/adjust-actual-stock$/);
+  if(am&&request.method==="PATCH"){
+    const p=await getProduct(am[1]);if(!p)return json({success:false,message:"Không tìm thấy sản phẩm"},404,headers);const qty=Number(body.actualQty),note=s(body.note);if(!Number.isSafeInteger(qty)||qty<0||!note)return json({success:false,message:"Tồn thực tế phải là số nguyên không âm và cần lý do."},400,headers);const vs=p.variants||[],v=vs.length?vs.find(x=>s(x.variantCode)===s(body.variantCode)):null;if(vs.length&&!v)return json({success:false,message:"Không tìm thấy Variant"},400,headers);if(v&&qty<n(v.reservedQty))return json({success:false,message:"Tồn thực tế không được thấp hơn số lượng đang giữ."},400,headers);const old=v?n(v.qty):n(p.qty),delta=qty-old,newQty=v?vs.reduce((sum,x)=>sum+(x===v?qty:n(x.qty)),0):qty,set={qty:newQty,updated_at:now};if(v)set["variants."+vs.indexOf(v)+".qty"]=qty;await products.updateOne({_id:p._id},{$set:set});if(delta)await histories.insertOne({type:"adjustment",referenceType:"Product",referenceId:p._id,referenceCode:v?.variantCode||p.code||"",productId:p._id,productTitle:p.title||"",productCode:p.code||"",variantName:v?.name||"",variantCode:v?.variantCode||"",qty:delta,beforeQty:old,afterQty:qty,note,createdBy:userId,rollback:false,created_at:now});return json({success:true,message:"Điều chỉnh tồn thực tế thành công",data:{productId:p._id,oldQty:old,actualQty:qty,difference:delta,productQty:newQty}},200,headers);
+  }
+  const sm=path.match(/^\/api\/inventory-batch\/products\/([^/]+)\/subtract-total-batch-qty$/);
+  if(sm&&request.method==="PATCH"){
+    const p=await getProduct(sm[1]);if(!p)return json({success:false,message:"Không tìm thấy sản phẩm"},404,headers);const qty=Number(body.qtyToSubtract),note=s(body.note);if(!Number.isSafeInteger(qty)||qty<=0||!note)return json({success:false,message:"Số lượng cần trừ phải là số nguyên dương và cần lý do."},400,headers);const v=variantOf(p,body.variantCode,body.variantName),filter={productId:p._id,isActive:{$ne:false},remainingQty:{$gt:0}};if(v)filter.variantCode=v.variantCode;else filter.$or=[{variantCode:""},{variantCode:null}];const session=client.startSession();let data;
+    try{await session.withTransaction(async()=>{const list=await batches.find(filter,{session}).sort({importDate:1,createdAt:1,_id:1}).toArray(),total=list.reduce((sum,b)=>sum+n(b.remainingQty),0);if(qty>total)throw new Error("Số lượng cần trừ vượt tổng tồn lô ("+total+")");let left=qty;const affected=[];for(const b of list){if(!left)break;const before=n(b.remainingQty),take=Math.min(before,left),after=before-take;await batches.updateOne({_id:b._id,remainingQty:before},{$set:{remainingQty:after,isActive:after>0,updatedAt:now}},{session});await histories.insertOne({type:"adjustment",referenceType:"InventoryBatch",referenceId:b._id,referenceCode:b.batchCode,productId:p._id,productTitle:p.title||"",productCode:p.code||"",variantName:b.variantName||"",variantCode:b.variantCode||"",batchId:b._id,batchCode:b.batchCode,unitCost:n(b.unitCost),qty:-take,beforeQty:before,afterQty:after,note,createdBy:userId,rollback:false,created_at:now},{session});affected.push({batchId:b._id,batchCode:b.batchCode,beforeQty:before,deductedQty:take,afterQty:after});left-=take;}if(left)throw new Error("Không thể phân bổ đủ số lượng cần trừ");data={totalBefore:total,deductedQty:qty,totalAfter:total-qty,affectedBatches:affected};});return json({success:true,message:"Đã trừ tổng tồn lô theo FIFO",data},200,headers);}catch(e){return json({success:false,message:e.message},400,headers);}finally{await session.endSession();}
+  }
+  if(["/api/inventory-batch/backfill-current-stock","/api/inventory-batch/rebuild-historical"].includes(path)&&request.method==="POST"){
+    const all=await products.find({},{projection:{_id:1,title:1,code:1,qty:1,variants:1}}).toArray();let created=0,skipped=0;
+    for(const p of all){const vs=(p.variants||[]).length?p.variants:[{name:"",variantCode:"",qty:p.qty}];for(const v of vs){const code=s(v.variantCode),name=s(v.name),filter={productId:p._id,isActive:{$ne:false}};if(code)filter.variantCode=code;else if(name)filter.variantName=name;else filter.$or=[{variantCode:""},{variantCode:null}];const existing=await batches.find(filter).toArray(),total=existing.reduce((sum,b)=>sum+n(b.remainingQty),0),gap=Math.max(0,n(v.qty)-total);if(!gap){skipped++;continue;}const batchCode="OPEN-"+p._id.toString().slice(-6)+"-"+new ObjectId().toString().slice(-8).toUpperCase(),doc={batchCode,productId:p._id,productTitle:p.title||"",productCode:p.code||"",variantName:name,variantCode:code,importDate:now,importQty:gap,remainingQty:gap,reservedQty:0,unitCost:n(v.unitCost||v.defaultPrice),source:"OPENING",sourceConfidence:"low",note:"Backfill tồn đầu kỳ từ tồn sản phẩm",createdBy:userId,isActive:true,createdAt:now,updatedAt:now};const ins=await batches.insertOne(doc);await histories.insertOne({type:"import",referenceType:"InventoryBatch",referenceId:ins.insertedId,referenceCode:batchCode,productId:p._id,productTitle:p.title||"",productCode:p.code||"",variantName:name,variantCode:code,batchId:ins.insertedId,batchCode,qty:gap,beforeQty:total,afterQty:n(v.qty),unitCost:doc.unitCost,note:doc.note,createdBy:userId,created_at:now});created++;}}
+    return json({success:true,message:"Đã bổ sung các lô tồn đầu kỳ còn thiếu",summary:{products:all.length,created,skipped}},200,headers);
+  }
+  return json({success:false,error:"API_NOT_MIGRATED",path},501,headers);
+}
+
 async function handleCategoryRead(request, db, headers, url) {
   const path = url.pathname.replace(/\/+$/, "") || "/";
   const categories = db.collection("categories");
@@ -3861,6 +3964,7 @@ export default {
 
       if (path === "/api/inventory" || path.startsWith("/api/inventory/") || path === "/api/inventory-batch" || path.startsWith("/api/inventory-batch/") || path === "/api/inventory-history") {
         if (request.method === "GET" || (request.method === "POST" && path === "/api/inventory/reservations/reconcile")) return await handleInventoryRead(request, env, db, headers, url);
+        return await handleInventoryMutations(request, env, db, client, headers, url);
       }
 
 
