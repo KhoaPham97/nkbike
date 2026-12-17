@@ -10,6 +10,10 @@
   "compatibility_flags": [
     "nodejs_compat"
   ],
+  "vars": {
+    "SHOPEE_ENV": "sandbox",
+    "SHOPEE_API_BASE_URL": "https://partner.test-stable.shopeemobile.com"
+  },
   "triggers": {
     "crons": ["*/5 * * * *"]
   }
