@@ -4042,16 +4042,14 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
     const time = new Date(scheduledTime);
     const minute = time.getUTCMinutes(), hour = time.getUTCHours();
     const minuteKey = time.toISOString().slice(0, 16);
-    if (cronExpression === "* * * * *") {
-      if (minute % 5 === 0) {
-        await runWorkerCronTask(db, "shopee_order_sync", "shopee-order-sync:" + minuteKey, scheduledTime, () => runWorkerShopeeOrderSync(env, db, scheduledTime));
-        await runWorkerCronTask(db, "shopee_stock_sync", "shopee-stock-sync:" + minuteKey, scheduledTime, () => runWorkerShopeeStockSync(env, db, scheduledTime));
-      }
+    if (cronExpression === "*/5 * * * *") {
+      await runWorkerCronTask(db, "shopee_order_sync", "shopee-order-sync:" + minuteKey, scheduledTime, () => runWorkerShopeeOrderSync(env, db, scheduledTime));
+      await runWorkerCronTask(db, "shopee_stock_sync", "shopee-stock-sync:" + minuteKey, scheduledTime, () => runWorkerShopeeStockSync(env, db, scheduledTime));
 
       // Read auto-stock settings first. Do not create noisy "skipped" history rows
       // while disabled or while the configured interval has not elapsed.
       const autoStockSettings = await db.collection("shopeeautostocksettings").findOne({ _id: "SHOPEE_AUTO_STOCK" });
-      const autoStockIntervalMinutes = Math.max(1, Number(autoStockSettings?.intervalMinutes) || 5);
+      const autoStockIntervalMinutes = 5;
       const autoStockLastRunAt = autoStockSettings?.lastRunAt ? new Date(autoStockSettings.lastRunAt).getTime() : 0;
       if (autoStockSettings?.enabled === true && scheduledTime - autoStockLastRunAt >= autoStockIntervalMinutes * 60000) {
         await runWorkerCronTask(db, "shopee_auto_stock", "shopee-auto-stock:" + minuteKey, scheduledTime, async () => {
@@ -4065,7 +4063,7 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
 
       // Auto-review only writes a run record when enabled and due.
       const autoReviewSettings = await db.collection("shopeeautoreviewsettings").findOne({ _id: "global" });
-      const autoReviewIntervalMs = Math.max(1, Number(autoReviewSettings?.intervalMinutes) || 15) * 60000;
+      const autoReviewIntervalMs = 5 * 60000;
       const autoReviewLastRunAt = autoReviewSettings?.lastRunAt ? new Date(autoReviewSettings.lastRunAt).getTime() : 0;
       if (autoReviewSettings?.enabled === true && scheduledTime - autoReviewLastRunAt >= autoReviewIntervalMs) {
         await runWorkerCronTask(db, "shopee_auto_review", "shopee-auto-review:" + minuteKey, scheduledTime, async () => {
@@ -4077,26 +4075,18 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
         });
       }
 
-      if (minute % 2 === 0) {
-        await runWorkerCronTask(db, "shopee_document_poll", "shopee-document-poll:" + minuteKey, scheduledTime, () => runWorkerShopeeDocumentPoll(env, db, scheduledTime));
-      }
-      if (minute === 1 && hour === 1) {
+      await runWorkerCronTask(db, "shopee_document_poll", "shopee-document-poll:" + minuteKey, scheduledTime, () => runWorkerShopeeDocumentPoll(env, db, scheduledTime));
+      if (minute === 0) {
         const vietnamTime = new Date(time.getTime() + 7 * 60 * 60 * 1000);
         if (vietnamTime.getUTCDate() === 2) {
           const previousMonth = new Date(Date.UTC(vietnamTime.getUTCFullYear(), vietnamTime.getUTCMonth() - 1, 1));
           const monthKey = previousMonth.getUTCFullYear() + "-" + String(previousMonth.getUTCMonth() + 1).padStart(2, "0");
-          await runWorkerCronTask(db, "shopee_monthly_documents", "shopee-monthly-documents:" + monthKey, scheduledTime, () => runWorkerShopeeMonthlyDocuments(env, db, scheduledTime));
+          await runWorkerCronTask(db, "shopee_monthly_documents", "shopee-monthly-documents:" + minuteKey, scheduledTime, () => runWorkerShopeeMonthlyDocuments(env, db, scheduledTime));
         }
       }
-      if (minute === 1 && hour % 6 === 0) {
-        await runWorkerCronTask(db, "shopee_review_sync", "shopee-review-sync:" + time.toISOString().slice(0, 13), scheduledTime, () => runWorkerShopeeReviewSync(env, db, scheduledTime));
-      }
-      return;
-    }
-    if (cronExpression === "0 1 * * *") {
-      const dayKey = time.toISOString().slice(0, 10);
-      await runWorkerCronTask(db, "low_stock_alert", "low-stock-alert:" + dayKey, scheduledTime, () => runWorkerLowStockAlert(env, db, scheduledTime));
-      await runWorkerCronTask(db, "inventory_reservation_reconciliation", "inventory-reservation:" + dayKey, scheduledTime, () => reconcileWorkerInventoryReservations(db));
+      await runWorkerCronTask(db, "shopee_review_sync", "shopee-review-sync:" + minuteKey, scheduledTime, () => runWorkerShopeeReviewSync(env, db, scheduledTime));
+      await runWorkerCronTask(db, "low_stock_alert", "low-stock-alert:" + minuteKey, scheduledTime, () => runWorkerLowStockAlert(env, db, scheduledTime));
+      await runWorkerCronTask(db, "inventory_reservation_reconciliation", "inventory-reservation:" + minuteKey, scheduledTime, () => reconcileWorkerInventoryReservations(db));
       return;
     }
     console.warn("[Worker Cron] No handler registered for cron:", cronExpression);
