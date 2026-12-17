@@ -909,8 +909,20 @@ async function handleInventoryRead(request, env, db, headers, url) {
     const filter = { isActive: { $ne: false } };
     const productId = String(url.searchParams.get("productId") || "");
     if (productId && ObjectId.isValid(productId)) filter.productId = new ObjectId(productId);
-    if (url.searchParams.has("variantCode")) filter.variantCode = String(url.searchParams.get("variantCode") || "").trim();
-    else if (url.searchParams.has("variantName")) filter.variantName = String(url.searchParams.get("variantName") || "").trim();
+    if (url.searchParams.has("variantCode")) {
+      const variantCode = String(url.searchParams.get("variantCode") || "").trim();
+      const variantName = String(url.searchParams.get("variantName") || "").trim();
+      if (variantCode && variantName) {
+        filter.$or = [
+          { variantCode },
+          { variantCode: { $in: ["", null] }, variantName },
+        ];
+      } else {
+        filter.variantCode = variantCode;
+      }
+    } else if (url.searchParams.has("variantName")) {
+      filter.variantName = String(url.searchParams.get("variantName") || "").trim();
+    }
     const source = String(url.searchParams.get("source") || "").trim();
     if (source) filter.source = source.toUpperCase();
     if (url.searchParams.get("onlyRemaining") === "true") filter.remainingQty = { $gt: 0 };
