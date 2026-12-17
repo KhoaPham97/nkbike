@@ -1960,7 +1960,7 @@ async function handleShopeeReturns(request,env,db,headers,url,client){
 }
 
 async function handleShopeeStockActions(request,env,db,headers,url,client){
- const auth=await requireAdmin(request,env,db.collection("users"));if(auth.error)return auth.error;
+ const internalCron=Boolean(env.JWT_SECRET)&&request.headers.get("x-worker-internal-cron")===env.JWT_SECRET;const auth=internalCron?{user:null}:await requireAdmin(request,env,db.collection("users"));if(auth.error)return auth.error;
  const path=pathname(url),body=await request.json().catch(()=>({})),m=path.match(/^\/api\/shopee\/orders\/([^/]+)\/stock\/(preview|reserve|deduct|release)$/);if(!m)return json({success:false,error:"API_NOT_MIGRATED",path},501,headers);
  const orderSn=decodeURIComponent(m[1]),action=m[2],shopId=String(body.shopId||url.searchParams.get("shopId")||"").trim(),orders=db.collection("shopeeorders"),batches=db.collection("inventorybatches"),products=db.collection("products"),transactions=db.collection("shopeestocktransactions");
  const filter={orderSn};if(shopId)filter.shopId=shopId;const order=await orders.findOne(filter);if(!order)return json({success:false,message:"Không tìm thấy đơn Shopee."},404,headers);if(["CANCELLED","IN_CANCEL"].includes(String(order.orderStatus||"").toUpperCase()))return json({success:false,message:"Đơn đã hủy, không thể xử lý tồn kho."},409,headers);
@@ -2873,7 +2873,7 @@ async function handleShopeeCoreWrites(request,env,db,headers,url) {
  }
  if(path==="/api/shopee/auto-stock/run"&&request.method==="POST"||path==="/api/shopee/auto-stock/process-selected"&&request.method==="POST"){
   const selected=path.endsWith("process-selected"),orderSns=Array.isArray(body.orderSns)?[...new Set(body.orderSns.map(String))]:[];if(selected&&(!orderSns.length||orderSns.length>100))return json({success:false,message:"Chọn từ 1 đến 100 mã đơn."},400,headers);
-  const settings=await db.collection("shopeeautostocksettings").findOne({_id:"SHOPEE_AUTO_STOCK"})||{batchSize:100},filter={orderStatus:"COMPLETED",stockDeducted:{$ne:true}};if(selected)filter.orderSn={$in:orderSns};const orders=await db.collection("shopeeorders").find(filter).sort({createTime:1}).limit(Math.min(500,Math.max(1,Number(settings.batchSize)||100))).toArray(),results=[];for(const order of orders){const actionRequest=new Request(new URL("/api/shopee/orders/"+encodeURIComponent(order.orderSn)+"/stock/deduct",url.origin).toString(),{method:"POST",headers:{authorization:request.headers.get("authorization")||"", "content-type":"application/json"},body:JSON.stringify({shopId:order.shopId})}),response=await handleShopeeStockActions(actionRequest,env,db,headers,new URL(actionRequest.url),client),data=await response.json().catch(()=>({success:false,message:"Không đọc được phản hồi Worker"}));results.push({shopId:order.shopId,orderSn:order.orderSn,success:data.success,message:data.message||data.error||""});}
+  const settings=await db.collection("shopeeautostocksettings").findOne({_id:"SHOPEE_AUTO_STOCK"})||{batchSize:100},filter={orderStatus:"COMPLETED",stockDeducted:{$ne:true}};if(selected)filter.orderSn={$in:orderSns};const orders=await db.collection("shopeeorders").find(filter).sort({createTime:1}).limit(Math.min(500,Math.max(1,Number(settings.batchSize)||100))).toArray(),results=[];for(const order of orders){const actionRequest=new Request(new URL("/api/shopee/orders/"+encodeURIComponent(order.orderSn)+"/stock/deduct",url.origin).toString(),{method:"POST",headers:{authorization:request.headers.get("authorization")||"", "x-worker-internal-cron":request.headers.get("x-worker-internal-cron")||"", "content-type":"application/json"},body:JSON.stringify({shopId:order.shopId})}),response=await handleShopeeStockActions(actionRequest,env,db,headers,new URL(actionRequest.url),client),data=await response.json().catch(()=>({success:false,message:"Không đọc được phản hồi Worker"}));results.push({shopId:order.shopId,orderSn:order.orderSn,success:data.success,message:data.message||data.error||""});}
   const succeeded=results.filter(x=>x.success).length,failed=results.length-succeeded,log={startedAt:new Date(),finishedAt:new Date(),trigger:selected?"manual_selected":"manual",status:failed?"partial":"success",totalCount:results.length,successCount:succeeded,failedCount:failed,results};await db.collection("shopeeautostockjoblogs").insertOne(log);await db.collection("shopeeautostocksettings").updateOne({_id:"SHOPEE_AUTO_STOCK"},{$set:{lastRunAt:log.finishedAt,lastRunStatus:log.status}},{upsert:true});return json({success:failed===0,...log},failed?207:200,headers);
  }
 
@@ -2976,7 +2976,49 @@ async function handleShopeeCoreWrites(request,env,db,headers,url) {
     try{const result=await db.collection("shopeeskumappings").insertOne(mapping);existingKeys.add(key);created.push({mappingId:result.insertedId,itemId:item.itemId,modelId:item.modelId,itemName:item.itemName,modelName:item.modelName,shopeeSku:targetSku,productId:String(match.product._id),productName:match.product.title||match.product.name||"",variantCode:match.variantCode,variantName:match.variantName,matchType,allowStockDeduction:false});}
     catch(error){if(error?.code===11000){existingKeys.add(key);skipped.push({itemId:item.itemId,modelId:item.modelId,reason:"Mapping đã được tạo trước đó."});}else errors.push({itemId:item.itemId,modelId:item.modelId,message:error?.message||String(error)});}
   }
-  return json({success:true,message:"Đã hoàn tất tự động ghép SKU Shopee.",data:{totalProducts:products.length,totalShopeeProducts:itemIds.size,totalShopeeSkus:shopeeSkus.length,created,skipped,errors},summary:{totalShopeeProducts:itemIds.size,totalShopeeSkus:shopeeSkus.length,created:created.length,skipped:skipped.length,errors:errors.length}},200,headers);
+  const activeMappings=await db.collection("shopeeskumappings").find({shopId,isActive:true}).project({productId:1,itemId:1,modelId:1,itemSku:1,variationSku:1,variantCode:1,variantName:1}).toArray();
+  const mappedProductIds=[...new Set(activeMappings.map(x=>String(x.productId||"")).filter(Boolean))];
+  const productIdValues=mappedProductIds.map(id=>ObjectId.isValid(id)?new ObjectId(id):id);
+  const mappedProducts=productIdValues.length?await db.collection("products").find({_id:{$in:productIdValues}}).project({title:1,thumbnail:1}).toArray():[];
+  const mappedProductMap=new Map(mappedProducts.map(x=>[String(x._id),x]));
+  const reviewOps=[],mappingsByItem=new Map();
+  for(const mapping of activeMappings){
+    const itemId=String(mapping.itemId||"");
+    if(!itemId)continue;
+    if(!mappingsByItem.has(itemId))mappingsByItem.set(itemId,[]);
+    mappingsByItem.get(itemId).push(mapping);
+  }
+  for(const mapping of activeMappings){
+    const itemId=String(mapping.itemId||""),modelId=String(mapping.modelId||"0"),product=mappedProductMap.get(String(mapping.productId||""));
+    if(!itemId||!product)continue;
+    const set={productId:String(product._id),productName:product.title||"",productImage:product.thumbnail||"",itemSku:String(mapping.itemSku||""),variationSku:String(mapping.variationSku||""),variantCode:String(mapping.variantCode||""),variantName:String(mapping.variantName||""),mappingStatus:"mapped"};
+    reviewOps.push({updateMany:{filter:{shopId,itemId,modelId},update:{$set:set}}});
+  }
+  let ambiguous=0;
+  for(const [itemId,itemMappings] of mappingsByItem.entries()){
+    if(itemMappings.length===1){
+      const mapping=itemMappings[0],product=mappedProductMap.get(String(mapping.productId||""));
+      if(!product)continue;
+      const set={productId:String(product._id),productName:product.title||"",productImage:product.thumbnail||"",itemSku:String(mapping.itemSku||""),variationSku:String(mapping.variationSku||""),variantCode:String(mapping.variantCode||""),variantName:String(mapping.variantName||""),mappingStatus:"mapped"};
+      reviewOps.push({updateMany:{filter:{shopId,itemId,$or:[{modelId:""},{modelId:{$exists:false}}]},update:{$set:set}}});
+    }else{
+      reviewOps.push({updateMany:{filter:{shopId,itemId,$or:[{modelId:""},{modelId:{$exists:false}}]},update:{$set:{productId:"",productName:"",productImage:"",variantCode:"",variantName:"",mappingStatus:"ambiguous"}}}});
+      ambiguous++;
+    }
+  }
+  const reviewBackfill=reviewOps.length?await db.collection("shopeereviews").bulkWrite(reviewOps,{ordered:false}):{modifiedCount:0};
+  const byProduct=new Map(mappedProductIds.map(id=>[id,new Map()]));
+  for(const mapping of activeMappings){const pid=String(mapping.productId||""),sid=String(mapping.shopId||""),iid=String(mapping.itemId||"");if(pid&&sid&&iid)byProduct.get(pid)?.set(sid+":"+iid,{shopId:sid,itemId:iid});}
+  const productOps=[],conflicts=[];
+  for(const [productId,pairs] of byProduct.entries()){
+    if(pairs.size>1){conflicts.push({productId,mappings:[...pairs.values()]});continue;}
+    const pair=[...pairs.values()][0]||{shopId:"",itemId:""};
+    productOps.push({updateOne:{filter:{_id:ObjectId.isValid(productId)?new ObjectId(productId):productId},update:{$set:{shopeeShopId:pair.shopId,shopeeItemId:pair.itemId,updated_at:new Date()}}}});
+  }
+  const productSyncResult=productOps.length?await db.collection("products").bulkWrite(productOps,{ordered:false}):{modifiedCount:0};
+  const productSync={updated:Number(productSyncResult.modifiedCount||0),skipped:conflicts.length,conflicts};
+  const reviewBackfillResult={mappings:activeMappings.length,linked:Number(reviewBackfill.modifiedCount||0),ambiguous};
+  return json({success:true,message:"Đã hoàn tất tự động ghép SKU Shopee.",data:{totalProducts:products.length,totalShopeeProducts:itemIds.size,totalShopeeSkus:shopeeSkus.length,created,skipped,errors},productSync,reviewBackfill:reviewBackfillResult,summary:{totalShopeeProducts:itemIds.size,totalShopeeSkus:shopeeSkus.length,created:created.length,skipped:skipped.length,errors:errors.length}},200,headers);
  }
 
  if(path==="/api/shopee/management/sku-mappings"&&request.method==="POST"){
@@ -3394,60 +3436,63 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
   try {
     await client.connect();
     const db = client.db("nhatkhang");
-    if (cronExpression === "*/5 * * * *") {
-      const orderResult = await runWorkerShopeeOrderSync(env, db, scheduledTime);
-      console.log("[Worker Cron] Shopee order sync:", JSON.stringify(orderResult));
-      const autoStockSettings = await db.collection("shopeeautostocksettings").findOne({ _id: "SHOPEE_AUTO_STOCK" });
-      if (autoStockSettings?.enabled === true) {
-        const req = new Request("https://worker.internal/api/shopee/auto-stock/run", { method: "POST", headers: { "content-type": "application/json", "x-worker-internal-cron": env.JWT_SECRET || "" }, body: "{}" });
-        const response = await handleShopeeCoreWrites(req, env, db, corsHeaders(req), new URL(req.url));
-        const result = await response.json().catch(() => ({ success: false, message: "Invalid auto-stock response" }));
-        await db.collection("worker_cron_runs").updateOne({ _id: "shopee-auto-stock:" + new Date(scheduledTime).toISOString().slice(0, 16) }, { $set: { job: "shopee_auto_stock", status: result.success ? "success" : "partial", scheduledTime: new Date(scheduledTime), finishedAt: new Date(), result }, $setOnInsert: { createdAt: new Date() } }, { upsert: true });
-        console.log("[Worker Cron] Shopee auto stock:", JSON.stringify(result));
+    if (cronExpression === "* * * * *") {
+      const cronTime = new Date(scheduledTime);
+      const minute = cronTime.getUTCMinutes();
+      const hour = cronTime.getUTCHours();
+      if (minute % 5 === 0) {
+        const orderResult = await runWorkerShopeeOrderSync(env, db, scheduledTime);
+        console.log("[Worker Cron] Shopee order sync:", JSON.stringify(orderResult));
+        const autoStockSettings = await db.collection("shopeeautostocksettings").findOne({ _id: "SHOPEE_AUTO_STOCK" });
+        if (autoStockSettings?.enabled === true) {
+          const req = new Request("https://worker.internal/api/shopee/auto-stock/run", { method: "POST", headers: { "content-type": "application/json", "x-worker-internal-cron": env.JWT_SECRET || "" }, body: "{}" });
+          const response = await handleShopeeCoreWrites(req, env, db, corsHeaders(req), new URL(req.url));
+          const result = await response.json().catch(() => ({ success: false, message: "Invalid auto-stock response" }));
+          await db.collection("worker_cron_runs").updateOne({ _id: "shopee-auto-stock:" + new Date(scheduledTime).toISOString().slice(0, 16) }, { $set: { job: "shopee_auto_stock", status: result.success ? "success" : "partial", scheduledTime: new Date(scheduledTime), finishedAt: new Date(), result }, $setOnInsert: { createdAt: new Date() } }, { upsert: true });
+          console.log("[Worker Cron] Shopee auto stock:", JSON.stringify(result));
+        }
+        const stockResult = await runWorkerShopeeStockSync(env, db, scheduledTime);
+        console.log("[Worker Cron] Shopee stock sync:", JSON.stringify(stockResult));
+        const autoReply = await db.collection("shopeeautoreviewsettings").findOne({ _id: "global" });
+        const intervalMs = Math.max(1, Number(autoReply?.intervalMinutes) || 15) * 60000;
+        const lastRunAt = autoReply?.lastRunAt ? new Date(autoReply.lastRunAt).getTime() : 0;
+        if (autoReply?.enabled === true && Date.now() - lastRunAt >= intervalMs) {
+          const req = new Request("https://worker.internal/api/shopee/reviews/auto-reply/run", { method: "POST", headers: { "content-type": "application/json", "x-worker-internal-cron": env.JWT_SECRET || "" }, body: "{}" });
+          const response = await handleShopeeCoreWrites(req, env, db, corsHeaders(req), new URL(req.url));
+          const result = await response.json().catch(() => ({ success: false, message: "Invalid auto-review response" }));
+          await db.collection("worker_cron_runs").updateOne({ _id: "shopee-auto-review:" + new Date(scheduledTime).toISOString().slice(0, 16) }, { $set: { job: "shopee_auto_review", status: result.success ? "success" : "partial", scheduledTime: new Date(scheduledTime), finishedAt: new Date(), result }, $setOnInsert: { createdAt: new Date() } }, { upsert: true });
+          console.log("[Worker Cron] Shopee auto review:", JSON.stringify(result));
+        }
       }
-      const stockResult = await runWorkerShopeeStockSync(env, db, scheduledTime);
-      console.log("[Worker Cron] Shopee stock sync:", JSON.stringify(stockResult));
-      const autoReply = await db.collection("shopeeautoreviewsettings").findOne({ _id: "global" });
-      const intervalMs = Math.max(1, Number(autoReply?.intervalMinutes) || 15) * 60000;
-      const lastRunAt = autoReply?.lastRunAt ? new Date(autoReply.lastRunAt).getTime() : 0;
-      if (autoReply?.enabled === true && Date.now() - lastRunAt >= intervalMs) {
-        const req = new Request("https://worker.internal/api/shopee/reviews/auto-reply/run", { method: "POST", headers: { "content-type": "application/json", "x-worker-internal-cron": env.JWT_SECRET || "" }, body: "{}" });
-        const response = await handleShopeeCoreWrites(req, env, db, corsHeaders(req), new URL(req.url));
-        const result = await response.json().catch(() => ({ success: false, message: "Invalid auto-review response" }));
-        await db.collection("worker_cron_runs").updateOne({ _id: "shopee-auto-review:" + new Date(scheduledTime).toISOString().slice(0, 16) }, { $set: { job: "shopee_auto_review", status: result.success ? "success" : "partial", scheduledTime: new Date(scheduledTime), finishedAt: new Date(), result }, $setOnInsert: { createdAt: new Date() } }, { upsert: true });
-        console.log("[Worker Cron] Shopee auto review:", JSON.stringify(result));
+      if (minute % 2 === 0) {
+        const result = await runWorkerShopeeDocumentPoll(env, db, scheduledTime);
+        console.log("[Worker Cron] Shopee document poll:", JSON.stringify(result));
       }
-      return;
-    }
-    if (cronExpression === "*/2 * * * *") {
-      const result = await runWorkerShopeeDocumentPoll(env, db, scheduledTime);
-      console.log("[Worker Cron] Shopee document poll:", JSON.stringify(result));
-      return;
-    }
-    if (cronExpression === "0 */6 * * *") {
-      const result = await runWorkerShopeeReviewSync(env, db, scheduledTime);
-      console.log("[Worker Cron] Shopee review sync:", JSON.stringify(result));
-      return;
-    }
-    if (cronExpression === "20 20 1 * *") {
-      const result = await runWorkerShopeeMonthlyDocuments(env, db, scheduledTime);
-      console.log("[Worker Cron] Shopee monthly documents:", JSON.stringify(result));
+
+      if (minute === 1 && hour === 1) {
+        const vietnamTime = new Date(new Date(scheduledTime).getTime() + 7 * 60 * 60 * 1000);
+        if (vietnamTime.getUTCDate() === 2) {
+          const documentResult = await runWorkerShopeeMonthlyDocuments(env, db, scheduledTime);
+          console.log("[Worker Cron] Shopee monthly documents:", JSON.stringify(documentResult));
+        }
+      }
+      if (minute === 1 && hour % 6 === 0) {
+        const reviewResult = await runWorkerShopeeReviewSync(env, db, scheduledTime);
+        console.log("[Worker Cron] Shopee review sync:", JSON.stringify(reviewResult));
+      }
       return;
     }
     if (cronExpression === "0 1 * * *") {
       const result = await runWorkerLowStockAlert(env, db, scheduledTime);
       console.log("[Worker Cron] Low stock alert:", JSON.stringify(result));
-      return;
-    }
-    if (cronExpression === "17 20 * * *") {
       const startedAt = new Date();
       const dayKey = new Date(scheduledTime).toISOString().slice(0, 10);
       const runId = "inventory-reservation:" + dayKey;
       const runs = db.collection("worker_cron_runs");
       await runs.updateOne({ _id: runId }, { $set: { job: "inventory_reservation_reconciliation", status: "running", startedAt, scheduledTime: new Date(scheduledTime) }, $setOnInsert: { createdAt: startedAt } }, { upsert: true });
-      const result = await reconcileWorkerInventoryReservations(db);
-      await runs.updateOne({ _id: runId }, { $set: { status: result.success ? (result.blocked ? "blocked" : "success") : "skipped", finishedAt: new Date(), durationMs: Date.now() - startedAt.getTime(), result } });
-      console.log("[Worker Cron] Inventory reservation reconciliation:", JSON.stringify(result.summary || result));
+      const reconciliation = await reconcileWorkerInventoryReservations(db);
+      await runs.updateOne({ _id: runId }, { $set: { status: reconciliation.success ? (reconciliation.blocked ? "blocked" : "success") : "skipped", finishedAt: new Date(), durationMs: Date.now() - startedAt.getTime(), result: reconciliation } });
+      console.log("[Worker Cron] Inventory reservation reconciliation:", JSON.stringify(reconciliation.summary || reconciliation));
       return;
     }
     console.warn("[Worker Cron] No handler registered for cron:", cronExpression);
@@ -3545,15 +3590,15 @@ export default {
           db.collection("shopeeautoreviewsettings").findOne({ _id: "global" })
         ]);
         const jobs = [
-          { id: "shopee_order_sync", name: "Đồng bộ đơn Shopee", cron: "*/5 * * * *", timezone: "UTC" },
-          { id: "shopee_auto_stock", name: "Tự động xử lý đơn và tồn kho", cron: "*/5 * * * *", timezone: "UTC", enabled: autoStockSettings?.enabled === true },
-          { id: "shopee_stock_sync", name: "Đồng bộ tồn kho lên Shopee", cron: "*/5 * * * *", timezone: "UTC", enabled: stockSyncSettings?.enabled === true },
-          { id: "shopee_auto_review", name: "Tự động trả lời đánh giá", cron: "*/5 * * * *", timezone: "UTC", enabled: autoReviewSettings?.enabled === true },
-          { id: "shopee_review_sync", name: "Đồng bộ đánh giá", cron: "0 */6 * * *", timezone: "UTC" },
-          { id: "shopee_document_poll", name: "Kiểm tra chứng từ", cron: "*/2 * * * *", timezone: "UTC" },
-          { id: "shopee_monthly_documents", name: "Tạo chứng từ tháng trước", cron: "20 20 1 * *", timezone: "UTC" },
+          { id: "shopee_order_sync", name: "Đồng bộ đơn Shopee", cron: "* * * * * · thực thi mỗi 5 phút", timezone: "UTC" },
+          { id: "shopee_auto_stock", name: "Tự động xử lý đơn và tồn kho", cron: "* * * * * · thực thi mỗi 5 phút", timezone: "UTC", enabled: autoStockSettings?.enabled === true },
+          { id: "shopee_stock_sync", name: "Đồng bộ tồn kho lên Shopee", cron: "* * * * * · thực thi mỗi 5 phút", timezone: "UTC", enabled: stockSyncSettings?.enabled === true },
+          { id: "shopee_auto_review", name: "Tự động trả lời đánh giá", cron: "* * * * * · theo interval đã cấu hình", timezone: "UTC", enabled: autoReviewSettings?.enabled === true },
+          { id: "shopee_review_sync", name: "Đồng bộ đánh giá (6 giờ/lần)", cron: "* * * * * · chạy khi phút 00 và giờ chia hết cho 6", timezone: "UTC" },
+          { id: "shopee_document_poll", name: "Kiểm tra chứng từ", cron: "* * * * * · thực thi mỗi 2 phút", timezone: "UTC" },
+          { id: "shopee_monthly_documents", name: "Tạo chứng từ tháng trước (08:01 ngày 2 Việt Nam)", cron: "* * * * * · điều kiện 08:01 ngày 2 Việt Nam", timezone: "UTC" },
           { id: "low_stock_alert", name: "Cảnh báo tồn kho Zalo", cron: "0 1 * * *", timezone: "UTC" },
-          { id: "inventory_reservation_reconciliation", name: "Đối soát giữ hàng", cron: "17 20 * * *", timezone: "UTC" }
+          { id: "inventory_reservation_reconciliation", name: "Đối soát giữ hàng", cron: "0 1 * * *", timezone: "UTC" }
         ];
         const latest = new Map();
         for (const run of runs) if (!latest.has(run.job)) latest.set(run.job, run);
