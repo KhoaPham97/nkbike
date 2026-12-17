@@ -2433,7 +2433,7 @@ async function handleProductMutations(request,env,db,headers,url) {
 
 async function handleCustomerMutations(request,env,db,headers,url) {
  const auth=await requireAdmin(request,env,db.collection("users"));if(auth.error)return auth.error;
- const col=db.collection("customers"),path=url.pathname.replace(/\\/+$/,"")||"/",match=path.match(/^\\/api\\/customers\\/([^/]+)(?:\\/debt)?$/),body=await request.json().catch(()=>({}));
+ const col=db.collection("customers"),path=url.pathname.replace(/\/+$/,"")||"/",match=path.match(/^\/api\/customers\/([^/]+)(?:\\/debt)?$/),body=await request.json().catch(()=>({}));
  const safe=x=>String(x??"").trim(),id=match?.[1];
  if(request.method==="POST"&&path==="/api/customers"){
   if(!safe(body.name))return json({success:false,message:"Tên khách hàng là bắt buộc"},400,headers);
@@ -2462,7 +2462,7 @@ async function handleCustomerMutations(request,env,db,headers,url) {
 
 async function handleVehicleMutations(request,env,db,headers,url) {
  const auth=await requireAdmin(request,env,db.collection("users"));if(auth.error)return auth.error;
- const col=db.collection("vehicles"),path=url.pathname.replace(/\\/+$/,"")||"/",match=path.match(/^\\/api\\/vehicles\\/([^/]+)$/),body=await request.json().catch(()=>({}));
+ const col=db.collection("vehicles"),path=url.pathname.replace(/\/+$/,"")||"/",match=path.match(/^\/api\/vehicles\/([^/]+)$/),body=await request.json().catch(()=>({}));
  const safe=x=>String(x??"").trim();
  if(request.method==="POST"&&path==="/api/vehicles"){
   if(!safe(body.name)||!["1","2","3"].includes(String(body.type)))return json({success:false,message:"Tên xe và loại xe 1/2/3 là bắt buộc"},400,headers);
@@ -2492,7 +2492,7 @@ async function handleVehicleMutations(request,env,db,headers,url) {
 
 async function handleUserMutations(request,env,db,headers,url) {
  const auth=await requireAdmin(request,env,db.collection("users"));if(auth.error)return auth.error;
- const users=db.collection("users"),path=url.pathname.replace(/\\/+$/,"")||"/",m=path.match(/^\\/api\\/user\\/([^/]+)\\/admin$/),body=await request.json().catch(()=>({}));
+ const users=db.collection("users"),path=url.pathname.replace(/\/+$/,"")||"/",m=path.match(/^\/api\/user\/([^/]+)\\/admin$/),body=await request.json().catch(()=>({}));
  if(m&&request.method==="DELETE"){
   if(!ObjectId.isValid(m[1]))return json({success:false,message:"ID người dùng không hợp lệ"},400,headers);
   if(String(auth.user._id)===m[1])return json({success:false,message:"Không thể tự xóa tài khoản đang đăng nhập"},409,headers);
