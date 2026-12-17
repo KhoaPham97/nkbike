@@ -11,6 +11,6 @@
     "nodejs_compat"
   ],
   "triggers": {
-    "crons": ["* * * * *", "0 1 * * *"]
+    "crons": ["*/5 * * * *"]
   }
 }
