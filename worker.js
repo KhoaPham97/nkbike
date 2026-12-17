@@ -3373,9 +3373,38 @@ async function handleShopeeCoreWrites(request,env,db,headers,url,client) {
   const status=failedCount===0?"success":successCount?"partial":"failed",finishedAt=new Date();await db.collection("shopeestocksynclogs").updateOne({_id:logId},{$set:{status,finishedAt,durationMs:finishedAt-startedAt,totalCount:mappings.length,successCount,unchangedCount,failedCount,results}});await db.collection("shopeestocksyncsettings").updateOne({_id:"global"},{$set:{lastRunAt:startedAt,lastRunStatus:status,lastError:failedCount?failedCount+"/"+mappings.length+" mapping thất bại.":"",updatedAt:finishedAt},$setOnInsert:{_id:"global"}},{upsert:true});return json({success:failedCount===0,status,logId:String(logId),totalCount:mappings.length,successCount,unchangedCount,failedCount,results},failedCount?207:200,headers);
  }
  if(path==="/api/shopee/auto-stock/run"&&request.method==="POST"||path==="/api/shopee/auto-stock/process-selected"&&request.method==="POST"){
-  const selected=path.endsWith("process-selected"),orderSns=Array.isArray(body.orderSns)?[...new Set(body.orderSns.map(String))]:[];if(selected&&(!orderSns.length||orderSns.length>100))return json({success:false,message:"Chọn từ 1 đến 100 mã đơn."},400,headers);
-  const settings=await db.collection("shopeeautostocksettings").findOne({_id:"SHOPEE_AUTO_STOCK"})||{batchSize:100},filter={orderStatus:"COMPLETED",stockDeducted:{$ne:true}};if(selected)filter.orderSn={$in:orderSns};const orders=await db.collection("shopeeorders").find(filter).sort({createTime:1}).limit(Math.min(500,Math.max(1,Number(settings.batchSize)||100))).toArray(),results=[];for(const order of orders){const actionRequest=new Request(new URL("/api/shopee/orders/"+encodeURIComponent(order.orderSn)+"/stock/deduct",url.origin).toString(),{method:"POST",headers:{authorization:request.headers.get("authorization")||"", "x-worker-internal-cron":request.headers.get("x-worker-internal-cron")||"", "content-type":"application/json"},body:JSON.stringify({shopId:order.shopId})}),response=await handleShopeeStockActions(actionRequest,env,db,headers,new URL(actionRequest.url),client),data=await response.json().catch(()=>({success:false,message:"Không đọc được phản hồi Worker"}));results.push({shopId:order.shopId,orderSn:order.orderSn,success:data.success,message:data.message||data.error||""});}
-  const succeeded=results.filter(x=>x.success).length,failed=results.length-succeeded,log={startedAt:new Date(),finishedAt:new Date(),trigger:selected?"manual_selected":"manual",status:failed?"partial":"success",totalCount:results.length,successCount:succeeded,failedCount:failed,results};await db.collection("shopeeautostockjoblogs").insertOne(log);await db.collection("shopeeautostocksettings").updateOne({_id:"SHOPEE_AUTO_STOCK"},{$set:{lastRunAt:log.finishedAt,lastRunStatus:log.status}},{upsert:true});return json({success:failed===0,...log},failed?207:200,headers);
+  const selected=path.endsWith("process-selected"),internalCron=Boolean(env.JWT_SECRET)&&request.headers.get("x-worker-internal-cron")===env.JWT_SECRET,orderSns=Array.isArray(body.orderSns)?[...new Set(body.orderSns.map(String))]:[];
+  if(selected&&(!orderSns.length||orderSns.length>100))return json({success:false,message:"Chọn từ 1 đến 100 mã đơn."},400,headers);
+  const settings=await db.collection("shopeeautostocksettings").findOne({_id:"SHOPEE_AUTO_STOCK"})||{batchSize:100};
+  const filter={orderStatus:{$in:["READY_TO_SHIP","PROCESSED","COMPLETED","CANCELLED"]}};
+  if(selected)filter.orderSn={$in:orderSns};
+  const candidates=await db.collection("shopeeorders").find(filter).sort({createTime:1}).limit(Math.min(500,Math.max(1,Number(settings.batchSize)||100))).toArray();
+  const orders=candidates.filter(order=>{
+   const status=String(order.orderStatus||"").toUpperCase();
+   if(status==="COMPLETED")return order.stockDeducted!==true;
+   if(status==="CANCELLED")return order.stockReserved===true&&order.stockDeducted!==true;
+   return order.stockReserved!==true&&order.stockDeducted!==true;
+  });
+  const results=[];
+  for(const order of orders){
+   const status=String(order.orderStatus||"").toUpperCase();
+   const action=status==="COMPLETED"?"deduct":status==="CANCELLED"?"release":"reserve";
+   const actionRequest=new Request(new URL("/api/shopee/orders/"+encodeURIComponent(order.orderSn)+"/stock/"+action,url.origin).toString(),{
+    method:"POST",
+    headers:{authorization:request.headers.get("authorization")||"","x-worker-internal-cron":request.headers.get("x-worker-internal-cron")||"","content-type":"application/json"},
+    body:JSON.stringify({shopId:order.shopId})
+   });
+   try{
+    const response=await handleShopeeStockActions(actionRequest,env,db,headers,new URL(actionRequest.url),client);
+    const data=await response.json().catch(()=>({success:false,message:"Không đọc được phản hồi Worker"}));
+    results.push({shopId:order.shopId,orderSn:order.orderSn,orderStatus:status,action,success:response.ok&&data.success===true,message:data.message||data.error||"",errors:data.errors||[]});
+   }catch(error){results.push({shopId:order.shopId,orderSn:order.orderSn,orderStatus:status,action,success:false,message:error?.message||String(error)});}
+  }
+  const succeeded=results.filter(x=>x.success).length,failed=results.length-succeeded,counts={reserved:results.filter(x=>x.action==="reserve"&&x.success).length,deducted:results.filter(x=>x.action==="deduct"&&x.success).length,released:results.filter(x=>x.action==="release"&&x.success).length};
+  const finishedAt=new Date(),log={startedAt:finishedAt,finishedAt,trigger:selected?"manual_selected":internalCron?"worker_cron":"manual",status:failed?(succeeded?"partial":"failed"):"success",totalCount:results.length,successCount:succeeded,failedCount:failed,...counts,results};
+  await db.collection("shopeeautostockjoblogs").insertOne(log);
+  await db.collection("shopeeautostocksettings").updateOne({_id:"SHOPEE_AUTO_STOCK"},{$set:{lastRunAt:finishedAt,lastRunStatus:log.status,lastStats:{total:results.length,success:succeeded,failed,...counts},lastError:failed?results.filter(x=>!x.success).slice(0,20).map(x=>x.orderSn+": "+x.message).join(" | "):""}},{upsert:true});
+  return json({success:failed===0,...log},failed?207:200,headers);
  }
 
  if(path==="/api/shopee/stock-sync/settings"&&request.method==="GET"){
