@@ -4059,9 +4059,49 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
     await client.close().catch(() => {});
   }
 }
+async function recordWorkerCronDispatcherFailure(env, controller, error) {
+  const scheduledAt = new Date(controller?.scheduledTime || Date.now());
+  const cron = String(controller?.cron || "unknown");
+  const detail = {
+    cron,
+    scheduledTime: scheduledAt.toISOString(),
+    name: error?.name || "Error",
+    message: error?.message || String(error),
+    stack: String(error?.stack || "").split("\\n").slice(0, 8).join("\\n"),
+  };
+  console.error("[Worker Cron] Dispatcher failed:", JSON.stringify(detail));
+  if (!env.MONGODB_URI) return;
+  let client;
+  try {
+    client = new MongoClient(env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
+    await client.connect();
+    const db = client.db("nhatkhang");
+    const runId = "cron-dispatcher:" + cron.replace(/[^a-zA-Z0-9_-]/g, "_") + ":" + scheduledAt.toISOString();
+    await db.collection("worker_cron_runs").updateOne(
+      { _id: runId },
+      { $set: {
+        job: "cron_dispatcher",
+        cron,
+        status: "failed",
+        scheduledTime: scheduledAt,
+        startedAt: scheduledAt,
+        finishedAt: new Date(),
+        error: detail.message,
+        errorMessage: detail.message,
+        errorDetails: [detail],
+      }, $setOnInsert: { createdAt: new Date() } },
+      { upsert: true },
+    );
+  } catch (persistError) {
+    console.error("[Worker Cron] Could not persist dispatcher failure:", persistError?.message || String(persistError));
+  } finally {
+    if (client) await client.close().catch(() => {});
+  }
+}
+
 export default {
   async scheduled(controller, env, ctx) {
-    ctx.waitUntil(runWorkerScheduledJob(env, controller.cron, controller.scheduledTime).catch(error => { const detail = { cron: controller.cron, scheduledTime: new Date(controller.scheduledTime).toISOString(), name: error?.name || "Error", message: error?.message || String(error), stack: String(error?.stack || "").split("\\n").slice(0, 8).join("\\n") }; console.error("[Worker Cron] Dispatcher failed:", JSON.stringify(detail)); }));
+    ctx.waitUntil(runWorkerScheduledJob(env, controller.cron, controller.scheduledTime).catch(error => recordWorkerCronDispatcherFailure(env, controller, error)));
   },
   async fetch(request, env) {
     const headers = corsHeaders(request);
@@ -4143,12 +4183,13 @@ export default {
         const admin = await requireAdmin(request, env, db.collection("users"));
         if (admin.error) return admin.error;
         const [runs, autoStockSettings, stockSyncSettings, autoReviewSettings] = await Promise.all([
-          db.collection("worker_cron_runs").find({ job: { $in: ["shopee_order_sync", "shopee_auto_stock", "shopee_stock_sync", "shopee_auto_review", "shopee_review_sync", "shopee_document_poll", "shopee_monthly_documents", "low_stock_alert", "inventory_reservation_reconciliation"] } }).sort({ scheduledTime: -1 }).limit(100).toArray(),
+          db.collection("worker_cron_runs").find({ job: { $in: ["cron_dispatcher", "shopee_order_sync", "shopee_auto_stock", "shopee_stock_sync", "shopee_auto_review", "shopee_review_sync", "shopee_document_poll", "shopee_monthly_documents", "low_stock_alert", "inventory_reservation_reconciliation"] } }).sort({ scheduledTime: -1 }).limit(100).toArray(),
           db.collection("shopeeautostocksettings").findOne({ _id: "SHOPEE_AUTO_STOCK" }),
           db.collection("shopeestocksyncsettings").findOne({ _id: "global" }),
           db.collection("shopeeautoreviewsettings").findOne({ _id: "global" })
         ]);
         const jobs = [
+          { id: "cron_dispatcher", name: "Bộ điều phối Cron", cron: "Theo lịch Worker", timezone: "UTC" },
           { id: "shopee_order_sync", name: "Đồng bộ đơn Shopee", cron: "* * * * * · thực thi mỗi 5 phút", timezone: "UTC" },
           { id: "shopee_auto_stock", name: "Tự động xử lý đơn và tồn kho", cron: "* * * * * · theo intervalMinutes (1–60 phút)", timezone: "UTC", enabled: autoStockSettings?.enabled === true },
           { id: "shopee_stock_sync", name: "Đồng bộ tồn kho lên Shopee", cron: "* * * * * · thực thi mỗi 5 phút", timezone: "UTC", enabled: stockSyncSettings?.enabled === true },
