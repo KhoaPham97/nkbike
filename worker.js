@@ -2949,7 +2949,7 @@ export default {
       if (path === "/api/shopee/orders" || /^\/api\/shopee\/orders\/[^/]+$/.test(path) || path === "/api/shopee/sync/status") {
         if (request.method === "GET") return await handleShopeeOrderReads(request, env, db, headers, url);
       }
-      if (path.startsWith("/api/shopee/stock/") || path.startsWith("/api/shopee/auto-stock/") || path === "/api/shopee/rawdata-backfill/status" || /^\/api\/shopee\/orders\/[^/]+\/stock\/history$/.test(path)) {
+      if (path.startsWith("/api/shopee/stock/") || path.startsWith("/api/shopee/auto-stock/") || path === "/api/shopee/rawdata-backfill/status" || /^\/api\/shopee\/orders\/[^/]+\/stock$/.test(path) || /^\/api\/shopee\/orders\/[^/]+\/stock\/history$/.test(path)) {
         if (request.method === "GET") return await handleShopeeStockRead(request, env, db, headers, url);
       }
       if (path === "/api/shopee/callback" && request.method === "GET") return await workerShopeeCallback(request,env,db,headers,url);
