@@ -3162,13 +3162,23 @@ async function workerShopeeShopCall(env,shop,path,method="GET",body={}) {
  return data;
 }
 async function workerShopeeRefresh(env,db,shopId) {
- const cfg=workerShopeeConfig(env),shop=await db.collection("shopeeshops").findOne({shopId:String(shopId)});
- if(!shop||!shop.refreshToken)throw new Error("Không tìm thấy shop hoặc refresh token.");
- const path="/api/v2/auth/access_token/get",ts=Math.floor(Date.now()/1000),sign=await workerShopeeSign(cfg.partnerId+path+ts+shop.refreshToken+shop.shopId,cfg.partnerKey);
- const response=await fetch(cfg.baseUrl+path,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({partner_id:Number(cfg.partnerId),shop_id:Number(shop.shopId),refresh_token:shop.refreshToken,timestamp:ts,sign}),signal:AbortSignal.timeout(30000)});
- const data=await response.json().catch(()=>({}));if(!response.ok||data.error)throw new Error(data.message||data.error||"Shopee refresh token failed");
- const update={accessToken:data.access_token,refreshToken:data.refresh_token||shop.refreshToken,accessTokenExpiresAt:new Date(Date.now()+Number(data.expire_in||14400)*1000),lastRefreshedAt:new Date(),status:"connected",updatedAt:new Date()};
- await db.collection("shopeeshops").updateOne({shopId:String(shopId)},{$set:update});return {...shop,...update};
+  const cfg=workerShopeeConfig(env),shop=await db.collection("shopeeshops").findOne({shopId:String(shopId)});
+  if(!shop||!shop.refreshToken)throw new Error("Không tìm thấy shop hoặc refresh token.");
+  const path="/api/v2/auth/access_token/get",ts=Math.floor(Date.now()/1000),sign=await workerShopeeSign(cfg.partnerId+path+ts+shop.refreshToken+shop.shopId,cfg.partnerKey);
+  // Shopee common authentication parameters belong in the query string.
+  // Only shop_id and refresh_token are sent in the JSON body for this endpoint.
+  const url=new URL(cfg.baseUrl+path);
+  url.searchParams.set("partner_id",cfg.partnerId);
+  url.searchParams.set("timestamp",String(ts));
+  url.searchParams.set("sign",sign);
+  const response=await fetch(url.toString(),{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({shop_id:Number(shop.shopId),refresh_token:shop.refreshToken}),signal:AbortSignal.timeout(30000)});
+  const data=await response.json().catch(()=>({}));
+  if(!response.ok||data.error||data.access_token===undefined){
+    const requestId=String(data.request_id||data.requestId||"");
+    throw new Error(String(data.message||data.msg||data.error||"Shopee refresh token failed")+" [endpoint="+path+"; method=POST; HTTP="+response.status+"; request_id="+(requestId||"n/a")+"]");
+  }
+  const update={accessToken:data.access_token,refreshToken:data.refresh_token||shop.refreshToken,accessTokenExpiresAt:new Date(Date.now()+Number(data.expire_in||14400)*1000),lastRefreshedAt:new Date(),status:"connected",updatedAt:new Date()};
+  await db.collection("shopeeshops").updateOne({shopId:String(shopId)},{$set:update});return {...shop,...update};
 }
 async function workerShopeeCallback(request,env,db,headers,url) {
  const cfg=workerShopeeConfig(env),code=url.searchParams.get("code"),shopId=url.searchParams.get("shop_id")||url.searchParams.get("shopid");
