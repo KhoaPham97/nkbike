@@ -4,11 +4,7 @@ const axios = require("axios");
 const PARTNER_ID = Number(process.env.SHOPEE_PARTNER_ID);
 const PARTNER_KEY = process.env.SHOPEE_PARTNER_KEY;
 
-const IS_SANDBOX = process.env.SHOPEE_ENV === "sandbox";
-
-const SHOPEE_HOST = IS_SANDBOX
-  ? "https://partner.test-stable.shopeemobile.com"
-  : "https://partner.shopeemobile.com";
+const SHOPEE_HOST = "https://partner.shopeemobile.com";
 
 function validateConfig() {
   if (!Number.isSafeInteger(PARTNER_ID) || PARTNER_ID <= 0 || !PARTNER_KEY) {
