@@ -897,8 +897,8 @@ async function handleVehicleRead(request, env, db, headers, url) {
 
 
 
-async function handleInventoryReservations(request, db, headers, url) {
-  const auth = await requireAdmin(request, null, db.collection("users"));
+async function handleInventoryReservations(request, env, db, headers, url) {
+  const auth = await requireAdmin(request, env, db.collection("users"));
   if (auth.error) return auth.error;
   const path = url.pathname.replace(/\/+$/, "") || "/";
   if (path === "/api/inventory/reservations/reconcile" && request.method === "POST") {
@@ -985,7 +985,7 @@ async function handleInventoryRead(request, env, db, headers, url) {
   const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 20));
   const search = String(url.searchParams.get("search") || "").trim().slice(0, 100);
   const rx = search ? new RegExp(workerEscapeRegex(search), "i") : null;
-  if (path.startsWith("/api/inventory/reservations")) return handleInventoryReservations(request, db, headers, url);
+  if (path.startsWith("/api/inventory/reservations")) return handleInventoryReservations(request, env, db, headers, url);
 
   if (path === "/api/inventory-batch" && request.method === "GET") {
     const filter = { isActive: { $ne: false } };
@@ -3831,7 +3831,7 @@ export default {
 
 
       if (path === "/api/inventory" || path.startsWith("/api/inventory/") || path === "/api/inventory-batch" || path.startsWith("/api/inventory-batch/") || path === "/api/inventory-history") {
-        if (request.method === "GET") return await handleInventoryRead(request, env, db, headers, url);
+        if (request.method === "GET" || (request.method === "POST" && path === "/api/inventory/reservations/reconcile")) return await handleInventoryRead(request, env, db, headers, url);
       }
 
 
