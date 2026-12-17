@@ -1906,16 +1906,192 @@ async function handleOrderOutcome(request,env,db,headers,url) {
 
 
 
-async function handleShopeeChat(request,env,db,headers,url){
- const auth=await requireAdmin(request,env,db.collection("users"));if(auth.error)return auth.error;const path=pathname(url),q=url.searchParams,body=await request.json().catch(()=>({})),shopId=String(body.shopId||q.get("shopId")||"").trim();if(!shopId)return json({success:false,message:"Vui lòng chọn shop Shopee."},400,headers);let shop=await db.collection("shopeeshops").findOne({shopId});if(!shop)return json({success:false,message:"Không tìm thấy shop."},404,headers);if(!shop.accessTokenExpiresAt||new Date(shop.accessTokenExpiresAt).getTime()<Date.now()+60000)shop=await workerShopeeRefresh(env,db,shopId);
- if(path==="/api/shopee/chat/conversations"&&request.method==="GET"){const params={direction:"latest",type:q.get("type")==="unread"?"unread":"all",page_size:Math.min(100,Math.max(1,Number(q.get("pageSize"))||40))};if(q.get("nextTimestampNano"))params.next_timestamp_nano=q.get("nextTimestampNano");const result=await workerShopeeShopCall(env,shop,"/api/v2/sellerchat/get_conversation_list","GET",params),rows=result.response?.conversations||result.response?.conversation_list||[],normalized=[];for(const item of rows){const id=String(item.conversation_id||item.conversationId||"");if(!id)continue;const buyerId=String(item.to_id||item.user_id||item.buyer_id||""),last=item.latest_message_content||item.last_message?.content||{},update={shopId,conversationId:id,buyerId,buyerName:String(item.to_name||item.username||item.buyer_name||"Khách Shopee"),buyerAvatar:String(item.to_avatar||item.avatar||""),lastMessage:{...last,message_id:item.latest_message_id||"",from_id:item.latest_message_from_id||"",content:last},lastMessageAt:new Date(Number(item.last_message_timestamp||item.last_message_time||Date.now()/1000)*1000),unreadCount:Number(item.unread_count||0),lastMessageFromBuyer:String(item.latest_message_from_id||"")===buyerId,pinned:Boolean(item.pinned||item.is_pinned),rawData:item,syncedAt:new Date()};await db.collection("shopeechatconversations").updateOne({shopId,conversationId:id},{$set:update,$setOnInsert:{createdAt:new Date()}},{upsert:true});normalized.push({...update,preview:String(last.text||last.custom_preview_text?.text||"")});}return json({success:true,conversations:normalized,total:normalized.length,more:Boolean(result.response?.page_result?.more),nextCursor:result.response?.page_result?.next_cursor?.next_message_time_nano||null},200,headers);}
- const conversation=path.match(/^\/api\/shopee\/chat\/conversations\/([^/]+)\/messages$/);
- if(conversation&&request.method==="GET"){const conversationId=decodeURIComponent(conversation[1]),result=await workerShopeeShopCall(env,shop,"/api/v2/sellerchat/get_message_list","GET",{conversation_id:conversationId,offset:String(q.get("offset")||"0"),page_size:Math.min(100,Math.max(1,Number(q.get("pageSize"))||50))}),messages=result.response?.messages||[];for(const item of messages){const messageId=String(item.message_id||item.messageId||item.id||"");if(!messageId)continue;const saved={shopId,conversationId,messageId,fromId:String(item.from_id||""),toId:String(item.to_id||""),senderType:String(item.from_shop_id)===shopId?"seller":"buyer",messageType:String(item.message_type||"text"),text:String(item.content?.text||item.text||""),content:item.content||{},createdAtShopee:new Date(Number(item.created_timestamp||Date.now()/1000)*1000),rawData:item};await db.collection("shopeechatmessages").updateOne({shopId,conversationId,messageId},{$set:saved,$setOnInsert:{createdAt:new Date()}},{upsert:true});}const saved=await db.collection("shopeechatmessages").find({shopId,conversationId}).sort({createdAtShopee:1}).limit(300).toArray();return json({success:true,messages:saved,nextOffset:result.response?.page_result?.next_offset||"",pageSize:messages.length},200,headers);}
- const send=path.match(/^\/api\/shopee\/chat\/conversations\/([^/]+)\/messages$/);if(send&&request.method==="POST"){const toId=String(body.toId||""),message=String(body.text||"").trim();if(!toId||!message||message.length>5000)return json({success:false,message:"Thiếu người nhận/nội dung hoặc nội dung vượt 5.000 ký tự."},400,headers);const result=await workerShopeeShopCall(env,shop,"/api/v2/sellerchat/send_message","POST",{to_id:Number(toId),message_type:"text",content:{text:message}}),data=result.response||result,id=String(data.message_id||data.messageId||"local-"+Date.now()),saved={shopId,conversationId:send[1],messageId:id,fromId:"",toId,senderType:"seller",messageType:"text",text:message,content:data.content||{text:message},createdAtShopee:new Date(),rawData:data};await db.collection("shopeechatmessages").updateOne({shopId,conversationId:send[1],messageId:id},{$set:saved,$setOnInsert:{createdAt:new Date()}},{upsert:true});return json({success:true,message:saved},200,headers);}
- const read=path.match(/^\/api\/shopee\/chat\/conversations\/([^/]+)\/read$/);if(read&&request.method==="POST"){const lastReadMessageId=String(body.lastReadMessageId||"");if(!lastReadMessageId)return json({success:false,message:"Thiếu lastReadMessageId."},400,headers);const result=await workerShopeeShopCall(env,shop,"/api/v2/sellerchat/read_conversation","POST",{conversation_id:decodeURIComponent(read[1]),last_read_message_id:lastReadMessageId});await db.collection("shopeechatconversations").updateOne({shopId,conversationId:decodeURIComponent(read[1])},{$set:{unreadCount:0,syncedAt:new Date()}});return json({success:true,data:result.response||result},200,headers);}
- return json({success:false,error:"API_NOT_MIGRATED",path},501,headers);
-}
+async function handleShopeeChat(request, env, db, headers, url) {
+  const auth = await requireAdmin(request, env, db.collection("users"));
+  if (auth.error) return auth.error;
+  const path = pathname(url);
+  const q = url.searchParams;
+  const body = await request.json().catch(() => ({}));
+  const shopId = String(body.shopId || q.get("shopId") || q.get("shop_id") || "").trim();
+  if (!shopId) return json({ success: false, message: "Vui lòng chọn shop Shopee." }, 400, headers);
+  const shop = await db.collection("shopeeshops").findOne({ shopId });
+  if (!shop) return json({ success: false, message: "Không tìm thấy shop." }, 404, headers);
 
+  if (path === "/api/shopee/chat/review-tasks" && request.method === "GET") {
+    const since = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+    const [orders, reviews, conversations] = await Promise.all([
+      db.collection("shopeeorders").find({
+        shopId, createTime: { $gte: since }, orderStatus: { $nin: ["CANCELLED", "IN_CANCELLED"] },
+      }).sort({ createTime: -1 }).limit(100).toArray(),
+      db.collection("shopeereviews").find({ shopId, reviewCreatedAt: { $gte: since } })
+        .sort({ reviewCreatedAt: -1 }).limit(100).toArray(),
+      db.collection("shopeechatconversations").find({ shopId })
+        .project({ conversationId: 1, buyerId: 1, buyerName: 1 }).toArray(),
+    ]);
+    const byBuyerId = new Map(conversations.filter(x => x.buyerId).map(x => [String(x.buyerId), x]));
+    const byBuyerName = new Map(conversations.filter(x => x.buyerName)
+      .map(x => [String(x.buyerName).trim().toLowerCase(), x]));
+    const tasks = db.collection("shopee_chat_review_tasks");
+    const makeKey = (type, ref) => shopId + ":" + type + ":" + String(ref);
+    const upsert = async (doc) => {
+      if (!doc.messageText || !doc.referenceId) return;
+      await tasks.updateOne({ eventKey: doc.eventKey }, { $setOnInsert: {
+        ...doc, status: "pending", sentAt: null, sentBy: null, createdAt: new Date(), updatedAt: new Date(),
+      } }, { upsert: true });
+    };
+    const maskAddress = (value) => {
+      const address = String(value || "").trim();
+      if (!address) return "địa chỉ đã đăng ký trên Shopee";
+      if (address.startsWith("*")) return address;
+      const firstSpace = address.indexOf(" ");
+      return firstSpace > 0 ? "******" + address.slice(firstSpace) : "****** " + address;
+    };
+    const displayName = "xediennhatkhang Wavlink VN Local";
+    for (const order of orders) {
+      const buyerName = String(order.buyerUsername || "Khách Shopee").trim();
+      const buyerId = String(order.buyerUserId || order.rawData?.buyer_user_id || "");
+      const conversation = byBuyerId.get(buyerId) || byBuyerName.get(buyerName.toLowerCase());
+      await upsert({
+        shopId, eventKey: makeKey("new_order", order.orderSn), eventType: "new_order",
+        referenceId: String(order.orderSn), buyerName, buyerId,
+        conversationId: String(conversation?.conversationId || ""),
+        messageText: "Xin chào, " + displayName + " đã nhận được đơn hàng của bạn " +
+          order.orderSn + ", vui lòng xác nhận lại thông tin đơn hàng của bạn " +
+          maskAddress(order.recipientAddress) + " nhé, chúng tôi sẽ sắp xếp gửi hàng cho bạn sớm nhất có thể.",
+      });
+      if (String(order.orderStatus || "").toUpperCase() === "SHIPPED") {
+        const tracking = String(order.rawData?.tracking_number || order.rawData?.trackingNo ||
+          order.rawData?.tracking_number_list?.[0] || order.rawData?.package_list?.[0]?.tracking_number || "");
+        if (tracking) await upsert({
+          shopId, eventKey: makeKey("shipped", order.orderSn), eventType: "shipped",
+          referenceId: String(order.orderSn), buyerName, buyerId,
+          conversationId: String(conversation?.conversationId || ""),
+          messageText: "Xin chào, " + displayName + ", gói hàng của bạn đã được gửi đi " +
+            tracking + ". Khi nhận hàng, vui lòng quay video mở hộp để chúng tôi hỗ trợ tốt hơn.",
+        });
+      }
+    }
+    for (const review of reviews) {
+      const buyerName = String(review.customerUsername || review.customerName || "Quý khách hàng").trim();
+      const conversation = byBuyerName.get(buyerName.toLowerCase());
+      await upsert({
+        shopId, eventKey: makeKey("review", review.commentId), eventType: "review",
+        referenceId: String(review.commentId), buyerName,
+        buyerId: String(conversation?.buyerId || ""),
+        conversationId: String(conversation?.conversationId || ""),
+        messageText: "Quý khách hàng thân mến, rất cảm ơn vì đánh giá của bạn. Chúng tôi sẽ tiếp tục nỗ lực cung cấp sản phẩm và dịch vụ tốt hơn, hy vọng bạn tiếp tục theo dõi cửa hàng.",
+      });
+    }
+    const page = Math.max(1, Number(q.get("page")) || 1);
+    const limit = Math.min(200, Math.max(1, Number(q.get("limit")) || 200));
+    const filter = { shopId, status: "pending" };
+    const [rows, total] = await Promise.all([
+      tasks.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).toArray(),
+      tasks.countDocuments(filter),
+    ]);
+    return json({ success: true, tasks: rows, total, page, limit,
+      note: "Nhiệm vụ chỉ được tạo để nhân viên kiểm tra; không tự gửi tin nhắn." }, 200, headers);
+  }
+
+  const taskMatch = path.match(/^\\/api\\/shopee\\/chat\\/review-tasks\\/([^/]+)$/);
+  if (taskMatch && request.method === "PATCH") {
+    if (!ObjectId.isValid(taskMatch[1])) return json({ success: false, message: "ID nhiệm vụ không hợp lệ." }, 400, headers);
+    const status = String(body.status || "").trim();
+    if (!["sent", "dismissed"].includes(status)) return json({ success: false, message: "Trạng thái không hợp lệ." }, 400, headers);
+    const col = db.collection("shopee_chat_review_tasks");
+    const old = await col.findOne({ _id: new ObjectId(taskMatch[1]), shopId });
+    if (!old) return json({ success: false, message: "Không tìm thấy nhiệm vụ." }, 404, headers);
+    if (old.status === "sent") return json({ success: false, message: "Nhiệm vụ này đã được đánh dấu đã gửi." }, 409, headers);
+    const set = { status, updatedAt: new Date() };
+    if (status === "sent") { set.sentAt = new Date(); set.sentBy = auth.user._id || null; }
+    const updated = await col.findOneAndUpdate(
+      { _id: old._id, shopId, status: old.status },
+      { $set: set }, { returnDocument: "after" },
+    );
+    if (!updated) return json({ success: false, message: "Nhiệm vụ vừa được cập nhật ở nơi khác." }, 409, headers);
+    return json({ success: true, task: updated }, 200, headers);
+  }
+
+  let shopWithToken = shop;
+  if (!shopWithToken.accessTokenExpiresAt || new Date(shopWithToken.accessTokenExpiresAt).getTime() < Date.now() + 60000) {
+    shopWithToken = await workerShopeeRefresh(env, db, shopId);
+  }
+  if (path === "/api/shopee/chat/conversations" && request.method === "GET") {
+    const params = { direction: "latest", type: q.get("type") === "unread" ? "unread" : "all",
+      page_size: Math.min(100, Math.max(1, Number(q.get("pageSize")) || 40)) };
+    if (q.get("nextTimestampNano")) params.next_timestamp_nano = q.get("nextTimestampNano");
+    const result = await workerShopeeShopCall(env, shopWithToken, "/api/v2/sellerchat/get_conversation_list", "GET", params);
+    const rows = result.response?.conversations || result.response?.conversation_list || [];
+    const normalized = [];
+    for (const item of rows) {
+      const id = String(item.conversation_id || item.conversationId || "");
+      if (!id) continue;
+      const buyerId = String(item.to_id || item.user_id || item.buyer_id || "");
+      const last = item.latest_message_content || item.last_message?.content || {};
+      const update = { shopId, conversationId: id, buyerId,
+        buyerName: String(item.to_name || item.username || item.buyer_name || "Khách Shopee"),
+        buyerAvatar: String(item.to_avatar || item.avatar || ""),
+        lastMessage: { ...last, message_id: item.latest_message_id || "", from_id: item.latest_message_from_id || "", content: last },
+        lastMessageAt: new Date(Number(item.last_message_timestamp || item.last_message_time || Date.now() / 1000) * 1000),
+        unreadCount: Number(item.unread_count || 0), lastMessageFromBuyer: String(item.latest_message_from_id || "") === buyerId,
+        pinned: Boolean(item.pinned || item.is_pinned), rawData: item, syncedAt: new Date() };
+      await db.collection("shopeechatconversations").updateOne({ shopId, conversationId: id },
+        { $set: update, $setOnInsert: { createdAt: new Date() } }, { upsert: true });
+      normalized.push({ ...update, preview: String(last.text || last.custom_preview_text?.text || "") });
+    }
+    return json({ success: true, conversations: normalized, total: normalized.length,
+      more: Boolean(result.response?.page_result?.more),
+      nextCursor: result.response?.page_result?.next_cursor?.next_message_time_nano || null }, 200, headers);
+  }
+  const conversation = path.match(/^\\/api\\/shopee\\/chat\\/conversations\\/([^/]+)\\/messages$/);
+  if (conversation && request.method === "GET") {
+    const conversationId = decodeURIComponent(conversation[1]);
+    const result = await workerShopeeShopCall(env, shopWithToken, "/api/v2/sellerchat/get_message_list", "GET", {
+      conversation_id: conversationId, offset: String(q.get("offset") || "0"),
+      page_size: Math.min(100, Math.max(1, Number(q.get("pageSize")) || 50)),
+    });
+    const messages = result.response?.messages || [];
+    for (const item of messages) {
+      const messageId = String(item.message_id || item.messageId || item.id || "");
+      if (!messageId) continue;
+      const saved = { shopId, conversationId, messageId, fromId: String(item.from_id || ""),
+        toId: String(item.to_id || ""), senderType: String(item.from_shop_id) === shopId ? "seller" : "buyer",
+        messageType: String(item.message_type || "text"), text: String(item.content?.text || item.text || ""),
+        content: item.content || {}, createdAtShopee: new Date(Number(item.created_timestamp || Date.now() / 1000) * 1000), rawData: item };
+      await db.collection("shopeechatmessages").updateOne({ shopId, conversationId, messageId },
+        { $set: saved, $setOnInsert: { createdAt: new Date() } }, { upsert: true });
+    }
+    const saved = await db.collection("shopeechatmessages").find({ shopId, conversationId })
+      .sort({ createdAtShopee: 1 }).limit(300).toArray();
+    return json({ success: true, messages: saved, nextOffset: result.response?.page_result?.next_offset || "",
+      pageSize: messages.length }, 200, headers);
+  }
+  const send = path.match(/^\\/api\\/shopee\\/chat\\/conversations\\/([^/]+)\\/messages$/);
+  if (send && request.method === "POST") {
+    const toId = String(body.toId || ""), message = String(body.text || "").trim();
+    if (!toId || !message || message.length > 5000) return json({ success: false, message: "Thiếu người nhận/nội dung hoặc nội dung vượt 5.000 ký tự." }, 400, headers);
+    const result = await workerShopeeShopCall(env, shopWithToken, "/api/v2/sellerchat/send_message", "POST",
+      { to_id: Number(toId), message_type: "text", content: { text: message } });
+    const data = result.response || result, id = String(data.message_id || data.messageId || "local-" + Date.now());
+    const saved = { shopId, conversationId: send[1], messageId: id, fromId: "", toId,
+      senderType: "seller", messageType: "text", text: message, content: data.content || { text: message },
+      createdAtShopee: new Date(), rawData: data };
+    await db.collection("shopeechatmessages").updateOne({ shopId, conversationId: send[1], messageId: id },
+      { $set: saved, $setOnInsert: { createdAt: new Date() } }, { upsert: true });
+    return json({ success: true, message: saved }, 200, headers);
+  }
+  const read = path.match(/^\\/api\\/shopee\\/chat\\/conversations\\/([^/]+)\\/read$/);
+  if (read && request.method === "POST") {
+    const lastReadMessageId = String(body.lastReadMessageId || "");
+    if (!lastReadMessageId) return json({ success: false, message: "Thiếu lastReadMessageId." }, 400, headers);
+    const result = await workerShopeeShopCall(env, shopWithToken, "/api/v2/sellerchat/read_conversation", "POST",
+      { conversation_id: decodeURIComponent(read[1]), last_read_message_id: lastReadMessageId });
+    await db.collection("shopeechatconversations").updateOne({ shopId, conversationId: decodeURIComponent(read[1]) },
+      { $set: { unreadCount: 0, syncedAt: new Date() } });
+    return json({ success: true, data: result.response || result }, 200, headers);
+  }
+  return json({ success: false, message: "Shopee chat route không được hỗ trợ.", path }, 404, headers);
+}
 
 async function handleShopeeReturns(request,env,db,headers,url,client){
  const auth=await requireAdmin(request,env,db.collection("users"));if(auth.error)return auth.error;const path=pathname(url),q=url.searchParams,body=await request.json().catch(()=>({})),shopId=String(body.shopId||q.get("shopId")||"").trim(),col=db.collection("shopeereturns");if(!shopId)return json({success:false,message:"Vui lòng chọn shop Shopee."},400,headers);
