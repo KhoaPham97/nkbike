@@ -3715,78 +3715,99 @@ async function ensureWorkerCronRun(db, job, id, scheduledTime, result) {
   );
 }
 
+async function runWorkerCronTask(db, job, runId, scheduledTime, task) {
+  const runs = db.collection("worker_cron_runs");
+  const startedAt = new Date();
+  await runs.updateOne(
+    { _id: runId },
+    { $set: { job, status: "running", startedAt, scheduledTime: new Date(scheduledTime), error: null, errorMessage: null }, $setOnInsert: { createdAt: startedAt } },
+    { upsert: true },
+  );
+  try {
+    const result = await task();
+    const errors = [];
+    if (result?.error) errors.push(String(result.error));
+    if (result?.message && result?.success === false) errors.push(String(result.message));
+    if (Array.isArray(result?.errors)) errors.push(...result.errors.map(x => typeof x === "string" ? x : (x.error || x.message || JSON.stringify(x))));
+    if (Array.isArray(result?.results)) {
+      for (const item of result.results) if (item?.status === "failed" || item?.error || item?.message) errors.push(item.error || item.message || (item.shopId ? "Shop " + item.shopId + " thất bại" : JSON.stringify(item)));
+    }
+    if (result?.delivery?.error) errors.push(String(result.delivery.error));
+    const status = result?.skipped ? "skipped" : result?.blocked ? "blocked" : result?.success === false ? (errors.length ? "partial" : "failed") : "success";
+    await runs.updateOne({ _id: runId }, { $set: {
+      job, status, finishedAt: new Date(), durationMs: Date.now() - startedAt.getTime(),
+      result: result || {}, error: errors.length ? errors.slice(0, 30).join(" | ") : null,
+      errorMessage: errors.length ? errors.slice(0, 30).join(" | ") : null,
+      errorDetails: errors.slice(0, 100),
+    } });
+    console.log("[Worker Cron] " + job + " " + status + ":", JSON.stringify({ result, errors }));
+    return result;
+  } catch (error) {
+    const message = error?.message || String(error);
+    const detail = { name: error?.name || "Error", message, stack: String(error?.stack || "").split("\n").slice(0, 8).join("\n") };
+    await runs.updateOne({ _id: runId }, { $set: {
+      job, status: "failed", finishedAt: new Date(), durationMs: Date.now() - startedAt.getTime(),
+      error: message, errorMessage: message, errorDetails: [detail],
+    } });
+    console.error("[Worker Cron] " + job + " failed:", detail);
+    return { success: false, error: message, errorDetails: [detail] };
+  }
+}
+
 async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
   if (!env.MONGODB_URI) throw new Error("Missing MONGODB_URI for scheduled Worker");
   const client = new MongoClient(env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
   try {
     await client.connect();
     const db = client.db("nhatkhang");
+    const time = new Date(scheduledTime);
+    const minute = time.getUTCMinutes(), hour = time.getUTCHours();
+    const minuteKey = time.toISOString().slice(0, 16);
     if (cronExpression === "* * * * *") {
-      const cronTime = new Date(scheduledTime);
-      const minute = cronTime.getUTCMinutes();
-      const hour = cronTime.getUTCHours();
       if (minute % 5 === 0) {
-        const orderResult = await runWorkerShopeeOrderSync(env, db, scheduledTime);
-        await ensureWorkerCronRun(db, "shopee_order_sync", "shopee-order-sync:" + new Date(scheduledTime).toISOString().slice(0, 16), scheduledTime, orderResult);
-        console.log("[Worker Cron] Shopee order sync:", JSON.stringify(orderResult));
-        const autoStockSettings = await db.collection("shopeeautostocksettings").findOne({ _id: "SHOPEE_AUTO_STOCK" });
-        if (autoStockSettings?.enabled === true) {
+        await runWorkerCronTask(db, "shopee_order_sync", "shopee-order-sync:" + minuteKey, scheduledTime, () => runWorkerShopeeOrderSync(env, db, scheduledTime));
+        await runWorkerCronTask(db, "shopee_auto_stock", "shopee-auto-stock:" + minuteKey, scheduledTime, async () => {
+          const settings = await db.collection("shopeeautostocksettings").findOne({ _id: "SHOPEE_AUTO_STOCK" });
+          if (settings?.enabled !== true) return { success: true, skipped: true, reason: "auto_stock_disabled" };
           const req = new Request("https://worker.internal/api/shopee/auto-stock/run", { method: "POST", headers: { "content-type": "application/json", "x-worker-internal-cron": env.JWT_SECRET || "" }, body: "{}" });
           const response = await handleShopeeCoreWrites(req, env, db, corsHeaders(req), new URL(req.url));
-          const result = await response.json().catch(() => ({ success: false, message: "Invalid auto-stock response" }));
-          await db.collection("worker_cron_runs").updateOne({ _id: "shopee-auto-stock:" + new Date(scheduledTime).toISOString().slice(0, 16) }, { $set: { job: "shopee_auto_stock", status: result.success ? "success" : "partial", scheduledTime: new Date(scheduledTime), finishedAt: new Date(), result }, $setOnInsert: { createdAt: new Date() } }, { upsert: true });
-          console.log("[Worker Cron] Shopee auto stock:", JSON.stringify(result));
-        } else {
-          await ensureWorkerCronRun(db, "shopee_auto_stock", "shopee-auto-stock:" + new Date(scheduledTime).toISOString().slice(0, 16), scheduledTime, { success: true, skipped: true, reason: "auto_stock_disabled" });
-        }
-        const stockResult = await runWorkerShopeeStockSync(env, db, scheduledTime);
-        await ensureWorkerCronRun(db, "shopee_stock_sync", "shopee-stock-sync:" + new Date(scheduledTime).toISOString().slice(0, 16), scheduledTime, stockResult);
-        console.log("[Worker Cron] Shopee stock sync:", JSON.stringify(stockResult));
-        const autoReply = await db.collection("shopeeautoreviewsettings").findOne({ _id: "global" });
-        const intervalMs = Math.max(1, Number(autoReply?.intervalMinutes) || 15) * 60000;
-        const lastRunAt = autoReply?.lastRunAt ? new Date(autoReply.lastRunAt).getTime() : 0;
-        if (autoReply?.enabled === true && Date.now() - lastRunAt >= intervalMs) {
+          const result = await response.json().catch(() => ({ success: false, message: "Auto-stock API returned invalid JSON" }));
+          if (!response.ok && result.success !== false) return { ...result, success: false, error: "HTTP " + response.status };
+          return result;
+        });
+        await runWorkerCronTask(db, "shopee_stock_sync", "shopee-stock-sync:" + minuteKey, scheduledTime, () => runWorkerShopeeStockSync(env, db, scheduledTime));
+        await runWorkerCronTask(db, "shopee_auto_review", "shopee-auto-review:" + minuteKey, scheduledTime, async () => {
+          const settings = await db.collection("shopeeautoreviewsettings").findOne({ _id: "global" });
+          const intervalMs = Math.max(1, Number(settings?.intervalMinutes) || 15) * 60000;
+          const lastRunAt = settings?.lastRunAt ? new Date(settings.lastRunAt).getTime() : 0;
+          if (settings?.enabled !== true || Date.now() - lastRunAt < intervalMs) return { success: true, skipped: true, reason: "auto_review_disabled_or_interval_not_reached" };
           const req = new Request("https://worker.internal/api/shopee/reviews/auto-reply/run", { method: "POST", headers: { "content-type": "application/json", "x-worker-internal-cron": env.JWT_SECRET || "" }, body: "{}" });
           const response = await handleShopeeCoreWrites(req, env, db, corsHeaders(req), new URL(req.url));
-          const result = await response.json().catch(() => ({ success: false, message: "Invalid auto-review response" }));
-          await db.collection("worker_cron_runs").updateOne({ _id: "shopee-auto-review:" + new Date(scheduledTime).toISOString().slice(0, 16) }, { $set: { job: "shopee_auto_review", status: result.success ? "success" : "partial", scheduledTime: new Date(scheduledTime), finishedAt: new Date(), result }, $setOnInsert: { createdAt: new Date() } }, { upsert: true });
-          console.log("[Worker Cron] Shopee auto review:", JSON.stringify(result));
-        } else {
-          await ensureWorkerCronRun(db, "shopee_auto_review", "shopee-auto-review:" + new Date(scheduledTime).toISOString().slice(0, 16), scheduledTime, { success: true, skipped: true, reason: "auto_review_disabled_or_interval_not_reached" });
-        }
+          const result = await response.json().catch(() => ({ success: false, message: "Auto-review API returned invalid JSON" }));
+          if (!response.ok && result.success !== false) return { ...result, success: false, error: "HTTP " + response.status };
+          return result;
+        });
       }
       if (minute % 2 === 0) {
-        const result = await runWorkerShopeeDocumentPoll(env, db, scheduledTime);
-        await ensureWorkerCronRun(db, "shopee_document_poll", "shopee-document-poll:" + new Date(scheduledTime).toISOString().slice(0, 16), scheduledTime, result);
-        console.log("[Worker Cron] Shopee document poll:", JSON.stringify(result));
+        await runWorkerCronTask(db, "shopee_document_poll", "shopee-document-poll:" + minuteKey, scheduledTime, () => runWorkerShopeeDocumentPoll(env, db, scheduledTime));
       }
-
       if (minute === 1 && hour === 1) {
-        const vietnamTime = new Date(new Date(scheduledTime).getTime() + 7 * 60 * 60 * 1000);
+        const vietnamTime = new Date(time.getTime() + 7 * 60 * 60 * 1000);
         if (vietnamTime.getUTCDate() === 2) {
-          const documentResult = await runWorkerShopeeMonthlyDocuments(env, db, scheduledTime);
-          console.log("[Worker Cron] Shopee monthly documents:", JSON.stringify(documentResult));
+          const previousMonth = new Date(Date.UTC(vietnamTime.getUTCFullYear(), vietnamTime.getUTCMonth() - 1, 1));
+          const monthKey = previousMonth.getUTCFullYear() + "-" + String(previousMonth.getUTCMonth() + 1).padStart(2, "0");
+          await runWorkerCronTask(db, "shopee_monthly_documents", "shopee-monthly-documents:" + monthKey, scheduledTime, () => runWorkerShopeeMonthlyDocuments(env, db, scheduledTime));
         }
       }
       if (minute === 1 && hour % 6 === 0) {
-        const reviewResult = await runWorkerShopeeReviewSync(env, db, scheduledTime);
-        await ensureWorkerCronRun(db, "shopee_review_sync", "shopee-review-sync:" + new Date(scheduledTime).toISOString().slice(0, 13), scheduledTime, reviewResult);
-        console.log("[Worker Cron] Shopee review sync:", JSON.stringify(reviewResult));
+        await runWorkerCronTask(db, "shopee_review_sync", "shopee-review-sync:" + time.toISOString().slice(0, 13), scheduledTime, () => runWorkerShopeeReviewSync(env, db, scheduledTime));
       }
       return;
     }
     if (cronExpression === "0 1 * * *") {
-      const result = await runWorkerLowStockAlert(env, db, scheduledTime);
-      await ensureWorkerCronRun(db, "low_stock_alert", "low-stock-alert:" + new Date(scheduledTime).toISOString().slice(0, 10), scheduledTime, result);
-      console.log("[Worker Cron] Low stock alert:", JSON.stringify(result));
-      const startedAt = new Date();
-      const dayKey = new Date(scheduledTime).toISOString().slice(0, 10);
-      const runId = "inventory-reservation:" + dayKey;
-      const runs = db.collection("worker_cron_runs");
-      await runs.updateOne({ _id: runId }, { $set: { job: "inventory_reservation_reconciliation", status: "running", startedAt, scheduledTime: new Date(scheduledTime) }, $setOnInsert: { createdAt: startedAt } }, { upsert: true });
-      const reconciliation = await reconcileWorkerInventoryReservations(db);
-      await runs.updateOne({ _id: runId }, { $set: { status: reconciliation.success ? (reconciliation.blocked ? "blocked" : "success") : "skipped", finishedAt: new Date(), durationMs: Date.now() - startedAt.getTime(), result: reconciliation } });
-      console.log("[Worker Cron] Inventory reservation reconciliation:", JSON.stringify(reconciliation.summary || reconciliation));
+      const dayKey = time.toISOString().slice(0, 10);
+      await runWorkerCronTask(db, "low_stock_alert", "low-stock-alert:" + dayKey, scheduledTime, () => runWorkerLowStockAlert(env, db, scheduledTime));
+      await runWorkerCronTask(db, "inventory_reservation_reconciliation", "inventory-reservation:" + dayKey, scheduledTime, () => reconcileWorkerInventoryReservations(db));
       return;
     }
     console.warn("[Worker Cron] No handler registered for cron:", cronExpression);
@@ -3794,10 +3815,9 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
     await client.close().catch(() => {});
   }
 }
-
 export default {
   async scheduled(controller, env, ctx) {
-    ctx.waitUntil(runWorkerScheduledJob(env, controller.cron, controller.scheduledTime).catch(error => { console.error("[Worker Cron] Scheduled handler failed:", controller.cron, error); }));
+    ctx.waitUntil(runWorkerScheduledJob(env, controller.cron, controller.scheduledTime).catch(error => { const detail = { cron: controller.cron, scheduledTime: new Date(controller.scheduledTime).toISOString(), name: error?.name || "Error", message: error?.message || String(error), stack: String(error?.stack || "").split("\\n").slice(0, 8).join("\\n") }; console.error("[Worker Cron] Dispatcher failed:", JSON.stringify(detail)); }));
   },
   async fetch(request, env) {
     const headers = corsHeaders(request);
@@ -3896,7 +3916,18 @@ export default {
         ];
         const latest = new Map();
         for (const run of runs) if (!latest.has(run.job)) latest.set(run.job, run);
-        return json({ success: true, worker: "nkbike-api-staging", timezone: "UTC", vietnamTimezone: "Asia/Ho_Chi_Minh", jobs: jobs.map(job => ({ enabled: true, ...job, latest: latest.get(job.id) || null })), recentRuns: runs.slice(0, 50), checkedAt: new Date() }, 200, headers);
+        const enrichedJobs = jobs.map(job => {
+          const run = latest.get(job.id) || null;
+          const errorParts = [];
+          if (run?.errorMessage || run?.error) errorParts.push(String(run.errorMessage || run.error));
+          if (Array.isArray(run?.errorDetails)) errorParts.push(...run.errorDetails.map(item => typeof item === "string" ? item : (item.message || JSON.stringify(item))));
+          if (Array.isArray(run?.result?.errors)) errorParts.push(...run.result.errors.map(item => typeof item === "string" ? item : (item.error || item.message || JSON.stringify(item))));
+          if (run?.result?.delivery?.error) errorParts.push(String(run.result.delivery.error));
+          if (Array.isArray(run?.result?.results)) for (const item of run.result.results) if (item?.status === "failed" || item?.error || item?.message) errorParts.push(item.error || item.message || JSON.stringify(item));
+          return { enabled: true, ...job, latest: run ? { ...run, errorMessage: [...new Set(errorParts)].join("\\n") || null } : null };
+        });
+        const failedRuns = runs.filter(run => ["failed", "partial", "blocked"].includes(run.status));
+        return json({ success: true, worker: "nkbike-api-staging", timezone: "UTC", vietnamTimezone: "Asia/Ho_Chi_Minh", jobs: enrichedJobs, summary: { total: jobs.length, failed: failedRuns.filter(run => run.status === "failed").length, partial: failedRuns.filter(run => run.status === "partial").length, blocked: failedRuns.filter(run => run.status === "blocked").length, running: runs.filter(run => run.status === "running").length }, recentRuns: runs.slice(0, 50).map(run => ({ ...run, errorMessage: run.errorMessage || run.error || null })), checkedAt: new Date() }, 200, headers);
       }
       if (path === "/api/shopee/callback" && request.method === "GET") return await workerShopeeCallback(request,env,db,headers,url);
       if (path === "/api/shopee/chat/review-tasks" || /^\/api\/shopee\/chat\/review-tasks\/[^/]+$/.test(path)) return await handleShopeeReturns(request,env,db,headers,url,client);
