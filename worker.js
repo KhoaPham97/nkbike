@@ -4108,8 +4108,8 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
     const minuteKey = time.toISOString().slice(0, 16);
     if (cronExpression === "*/5 * * * *") {
       await applyFiveMinuteCronRollout(db);
-      // SHOPEE ORDER AUTOMATION legacy schedule disabled.
-      // Manual sync endpoint remains available; other Worker cron jobs continue running.
+      // Run Shopee order sync on the five-minute Worker schedule.
+      await runWorkerCronTask(db, "shopee_order_sync", "shopee-order-sync:" + minuteKey, scheduledTime, () => runWorkerShopeeOrderSync(env, db, scheduledTime));
       const stockSyncSettings = await db.collection("shopeestocksyncsettings").findOne({ _id: "global" });
       const stockSyncIntervalMinutes = Math.max(5, Number(stockSyncSettings?.intervalMinutes) || 5);
       const stockSyncLastRunAt = stockSyncSettings?.lastRunAt ? new Date(stockSyncSettings.lastRunAt).getTime() : 0;
