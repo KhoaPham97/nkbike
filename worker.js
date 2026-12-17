@@ -3175,7 +3175,8 @@ async function workerShopeeRefresh(env,db,shopId) {
   const data=await response.json().catch(()=>({}));
   if(!response.ok||data.error||data.access_token===undefined){
     const requestId=String(data.request_id||data.requestId||"");
-    throw new Error(String(data.message||data.msg||data.error||"Shopee refresh token failed")+" [endpoint="+path+"; method=POST; HTTP="+response.status+"; request_id="+(requestId||"n/a")+"; query_keys="+[...url.searchParams.keys()].join(",")+"]");
+    const partnerIdText=String(cfg.partnerId),partnerIdMasked=partnerIdText.length>4?partnerIdText.slice(0,2)+"***"+partnerIdText.slice(-2):"***";
+    throw new Error(String(data.message||data.msg||data.error||"Shopee refresh token failed")+" [endpoint="+path+"; method=POST; HTTP="+response.status+"; request_id="+(requestId||"n/a")+"; api_host="+new URL(cfg.baseUrl).host+"; partner_id_masked="+partnerIdMasked+"; query_keys="+[...url.searchParams.keys()].join(",")+"]");
   }
   const update={accessToken:data.access_token,refreshToken:data.refresh_token||shop.refreshToken,accessTokenExpiresAt:new Date(Date.now()+Number(data.expire_in||14400)*1000),lastRefreshedAt:new Date(),status:"connected",updatedAt:new Date()};
   await db.collection("shopeeshops").updateOne({shopId:String(shopId)},{$set:update});return {...shop,...update};
