@@ -3128,7 +3128,11 @@ export default {
       }
 
       if (path === "/api/orders" || path.startsWith("/api/orders/")) {
-        if (request.method === "POST" && path === "/api/orders") return await handleOrderCreate(request, env, db, headers, client);
+        if (request.method === "POST" && path === "/api/orders") {
+          const admin = await requireAdmin(request, env, db.collection("users"));
+          if (admin.error) return admin.error;
+          return await handleOrderCreate(request, env, db, headers, client);
+        }
         if (request.method === "GET") return await handleOrderReads(request, env, db, headers, url);
         const admin = await requireAdmin(request, env, db.collection("users"));
         if (admin.error) return admin.error;
