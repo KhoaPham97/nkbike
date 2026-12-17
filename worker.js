@@ -3394,36 +3394,39 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
   try {
     await client.connect();
     const db = client.db("nhatkhang");
-    if (cronExpression === "*/5 * * * *") {
-      const orderResult = await runWorkerShopeeOrderSync(env, db, scheduledTime);
-      console.log("[Worker Cron] Shopee order sync:", JSON.stringify(orderResult));
-      const autoStockSettings = await db.collection("shopeeautostocksettings").findOne({ _id: "SHOPEE_AUTO_STOCK" });
-      if (autoStockSettings?.enabled === true) {
-        const req = new Request("https://worker.internal/api/shopee/auto-stock/run", { method: "POST", headers: { "content-type": "application/json", "x-worker-internal-cron": env.JWT_SECRET || "" }, body: "{}" });
-        const response = await handleShopeeCoreWrites(req, env, db, corsHeaders(req), new URL(req.url));
-        const result = await response.json().catch(() => ({ success: false, message: "Invalid auto-stock response" }));
-        await db.collection("worker_cron_runs").updateOne({ _id: "shopee-auto-stock:" + new Date(scheduledTime).toISOString().slice(0, 16) }, { $set: { job: "shopee_auto_stock", status: result.success ? "success" : "partial", scheduledTime: new Date(scheduledTime), finishedAt: new Date(), result }, $setOnInsert: { createdAt: new Date() } }, { upsert: true });
-        console.log("[Worker Cron] Shopee auto stock:", JSON.stringify(result));
-      }
-      const stockResult = await runWorkerShopeeStockSync(env, db, scheduledTime);
-      console.log("[Worker Cron] Shopee stock sync:", JSON.stringify(stockResult));
-      const autoReply = await db.collection("shopeeautoreviewsettings").findOne({ _id: "global" });
-      const intervalMs = Math.max(1, Number(autoReply?.intervalMinutes) || 15) * 60000;
-      const lastRunAt = autoReply?.lastRunAt ? new Date(autoReply.lastRunAt).getTime() : 0;
-      if (autoReply?.enabled === true && Date.now() - lastRunAt >= intervalMs) {
-        const req = new Request("https://worker.internal/api/shopee/reviews/auto-reply/run", { method: "POST", headers: { "content-type": "application/json", "x-worker-internal-cron": env.JWT_SECRET || "" }, body: "{}" });
-        const response = await handleShopeeCoreWrites(req, env, db, corsHeaders(req), new URL(req.url));
-        const result = await response.json().catch(() => ({ success: false, message: "Invalid auto-review response" }));
-        await db.collection("worker_cron_runs").updateOne({ _id: "shopee-auto-review:" + new Date(scheduledTime).toISOString().slice(0, 16) }, { $set: { job: "shopee_auto_review", status: result.success ? "success" : "partial", scheduledTime: new Date(scheduledTime), finishedAt: new Date(), result }, $setOnInsert: { createdAt: new Date() } }, { upsert: true });
-        console.log("[Worker Cron] Shopee auto review:", JSON.stringify(result));
-      }
-      return;
-    }
-    if (cronExpression === "*/2 * * * *") {
-      const result = await runWorkerShopeeDocumentPoll(env, db, scheduledTime);
-      console.log("[Worker Cron] Shopee document poll:", JSON.stringify(result));
+    if (cronExpression === "* * * * *") {
       const cronTime = new Date(scheduledTime);
-      if (cronTime.getUTCMinutes() === 0 && cronTime.getUTCHours() % 6 === 0) {
+      const minute = cronTime.getUTCMinutes();
+      const hour = cronTime.getUTCHours();
+      if (minute % 5 === 0) {
+        const orderResult = await runWorkerShopeeOrderSync(env, db, scheduledTime);
+        console.log("[Worker Cron] Shopee order sync:", JSON.stringify(orderResult));
+        const autoStockSettings = await db.collection("shopeeautostocksettings").findOne({ _id: "SHOPEE_AUTO_STOCK" });
+        if (autoStockSettings?.enabled === true) {
+          const req = new Request("https://worker.internal/api/shopee/auto-stock/run", { method: "POST", headers: { "content-type": "application/json", "x-worker-internal-cron": env.JWT_SECRET || "" }, body: "{}" });
+          const response = await handleShopeeCoreWrites(req, env, db, corsHeaders(req), new URL(req.url));
+          const result = await response.json().catch(() => ({ success: false, message: "Invalid auto-stock response" }));
+          await db.collection("worker_cron_runs").updateOne({ _id: "shopee-auto-stock:" + new Date(scheduledTime).toISOString().slice(0, 16) }, { $set: { job: "shopee_auto_stock", status: result.success ? "success" : "partial", scheduledTime: new Date(scheduledTime), finishedAt: new Date(), result }, $setOnInsert: { createdAt: new Date() } }, { upsert: true });
+          console.log("[Worker Cron] Shopee auto stock:", JSON.stringify(result));
+        }
+        const stockResult = await runWorkerShopeeStockSync(env, db, scheduledTime);
+        console.log("[Worker Cron] Shopee stock sync:", JSON.stringify(stockResult));
+        const autoReply = await db.collection("shopeeautoreviewsettings").findOne({ _id: "global" });
+        const intervalMs = Math.max(1, Number(autoReply?.intervalMinutes) || 15) * 60000;
+        const lastRunAt = autoReply?.lastRunAt ? new Date(autoReply.lastRunAt).getTime() : 0;
+        if (autoReply?.enabled === true && Date.now() - lastRunAt >= intervalMs) {
+          const req = new Request("https://worker.internal/api/shopee/reviews/auto-reply/run", { method: "POST", headers: { "content-type": "application/json", "x-worker-internal-cron": env.JWT_SECRET || "" }, body: "{}" });
+          const response = await handleShopeeCoreWrites(req, env, db, corsHeaders(req), new URL(req.url));
+          const result = await response.json().catch(() => ({ success: false, message: "Invalid auto-review response" }));
+          await db.collection("worker_cron_runs").updateOne({ _id: "shopee-auto-review:" + new Date(scheduledTime).toISOString().slice(0, 16) }, { $set: { job: "shopee_auto_review", status: result.success ? "success" : "partial", scheduledTime: new Date(scheduledTime), finishedAt: new Date(), result }, $setOnInsert: { createdAt: new Date() } }, { upsert: true });
+          console.log("[Worker Cron] Shopee auto review:", JSON.stringify(result));
+        }
+      }
+      if (minute % 2 === 0) {
+        const result = await runWorkerShopeeDocumentPoll(env, db, scheduledTime);
+        console.log("[Worker Cron] Shopee document poll:", JSON.stringify(result));
+      }
+      if (minute === 0 && hour % 6 === 0) {
         const reviewResult = await runWorkerShopeeReviewSync(env, db, scheduledTime);
         console.log("[Worker Cron] Shopee review sync:", JSON.stringify(reviewResult));
       }
@@ -3437,17 +3440,14 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
         const documentResult = await runWorkerShopeeMonthlyDocuments(env, db, scheduledTime);
         console.log("[Worker Cron] Shopee monthly documents:", JSON.stringify(documentResult));
       }
-      return;
-    }
-    if (cronExpression === "17 20 * * *") {
       const startedAt = new Date();
       const dayKey = new Date(scheduledTime).toISOString().slice(0, 10);
       const runId = "inventory-reservation:" + dayKey;
       const runs = db.collection("worker_cron_runs");
       await runs.updateOne({ _id: runId }, { $set: { job: "inventory_reservation_reconciliation", status: "running", startedAt, scheduledTime: new Date(scheduledTime) }, $setOnInsert: { createdAt: startedAt } }, { upsert: true });
-      const result = await reconcileWorkerInventoryReservations(db);
-      await runs.updateOne({ _id: runId }, { $set: { status: result.success ? (result.blocked ? "blocked" : "success") : "skipped", finishedAt: new Date(), durationMs: Date.now() - startedAt.getTime(), result } });
-      console.log("[Worker Cron] Inventory reservation reconciliation:", JSON.stringify(result.summary || result));
+      const reconciliation = await reconcileWorkerInventoryReservations(db);
+      await runs.updateOne({ _id: runId }, { $set: { status: reconciliation.success ? (reconciliation.blocked ? "blocked" : "success") : "skipped", finishedAt: new Date(), durationMs: Date.now() - startedAt.getTime(), result: reconciliation } });
+      console.log("[Worker Cron] Inventory reservation reconciliation:", JSON.stringify(reconciliation.summary || reconciliation));
       return;
     }
     console.warn("[Worker Cron] No handler registered for cron:", cronExpression);
@@ -3545,15 +3545,15 @@ export default {
           db.collection("shopeeautoreviewsettings").findOne({ _id: "global" })
         ]);
         const jobs = [
-          { id: "shopee_order_sync", name: "Đồng bộ đơn Shopee", cron: "*/5 * * * *", timezone: "UTC" },
-          { id: "shopee_auto_stock", name: "Tự động xử lý đơn và tồn kho", cron: "*/5 * * * *", timezone: "UTC", enabled: autoStockSettings?.enabled === true },
-          { id: "shopee_stock_sync", name: "Đồng bộ tồn kho lên Shopee", cron: "*/5 * * * *", timezone: "UTC", enabled: stockSyncSettings?.enabled === true },
-          { id: "shopee_auto_review", name: "Tự động trả lời đánh giá", cron: "*/5 * * * *", timezone: "UTC", enabled: autoReviewSettings?.enabled === true },
-          { id: "shopee_review_sync", name: "Đồng bộ đánh giá (6 giờ/lần)", cron: "*/2 * * * * · chạy khi phút 00 và giờ chia hết cho 6", timezone: "UTC" },
-          { id: "shopee_document_poll", name: "Kiểm tra chứng từ", cron: "*/2 * * * *", timezone: "UTC" },
-          { id: "shopee_monthly_documents", name: "Tạo chứng từ tháng trước (ngày 2 Việt Nam)", cron: "0 1 * * * · chạy thêm khi ngày Việt Nam là 2", timezone: "UTC" },
+          { id: "shopee_order_sync", name: "Đồng bộ đơn Shopee", cron: "* * * * * · thực thi mỗi 5 phút", timezone: "UTC" },
+          { id: "shopee_auto_stock", name: "Tự động xử lý đơn và tồn kho", cron: "* * * * * · thực thi mỗi 5 phút", timezone: "UTC", enabled: autoStockSettings?.enabled === true },
+          { id: "shopee_stock_sync", name: "Đồng bộ tồn kho lên Shopee", cron: "* * * * * · thực thi mỗi 5 phút", timezone: "UTC", enabled: stockSyncSettings?.enabled === true },
+          { id: "shopee_auto_review", name: "Tự động trả lời đánh giá", cron: "* * * * * · theo interval đã cấu hình", timezone: "UTC", enabled: autoReviewSettings?.enabled === true },
+          { id: "shopee_review_sync", name: "Đồng bộ đánh giá (6 giờ/lần)", cron: "* * * * * · chạy khi phút 00 và giờ chia hết cho 6", timezone: "UTC" },
+          { id: "shopee_document_poll", name: "Kiểm tra chứng từ", cron: "* * * * * · thực thi mỗi 2 phút", timezone: "UTC" },
+          { id: "shopee_monthly_documents", name: "Tạo chứng từ tháng trước (ngày 2 Việt Nam)", cron: "0 1 * * *", timezone: "UTC" },
           { id: "low_stock_alert", name: "Cảnh báo tồn kho Zalo", cron: "0 1 * * *", timezone: "UTC" },
-          { id: "inventory_reservation_reconciliation", name: "Đối soát giữ hàng", cron: "17 20 * * *", timezone: "UTC" }
+          { id: "inventory_reservation_reconciliation", name: "Đối soát giữ hàng", cron: "0 1 * * *", timezone: "UTC" }
         ];
         const latest = new Map();
         for (const run of runs) if (!latest.has(run.job)) latest.set(run.job, run);
