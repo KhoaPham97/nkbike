@@ -3035,7 +3035,237 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
   }
 }
 
+async function runWorkerShopeeOrderSync(env, db, scheduledTime) {
+  const lockId = "SHOPEE_ORDER_SYNC";
+  const now = new Date();
+  const lock = await db.collection("worker_cron_locks").findOneAndUpdate(
+    { _id: lockId, $or: [{ lockedUntil: null }, { lockedUntil: { $exists: false } }, { lockedUntil: { $lte: now } }] },
+    { $set: { lockedUntil: new Date(now.getTime() + 25 * 60 * 1000), startedAt: now, owner: "cloudflare-worker" }, $setOnInsert: { createdAt: now } },
+    { upsert: true, returnDocument: "after" },
+  ).catch(async (error) => {
+    if (error?.code === 11000) return null;
+    throw error;
+  });
+  if (!lock) return { success: true, skipped: true, reason: "job_locked" };
+  const runId = "shopee-order-sync:" + new Date(scheduledTime).toISOString().slice(0, 16);
+  const runs = db.collection("worker_cron_runs");
+  const existing = await runs.findOne({ _id: runId });
+  if (existing?.status === "success" || existing?.status === "running") {
+    await db.collection("worker_cron_locks").updateOne({ _id: lockId }, { $set: { lockedUntil: null, owner: "" } });
+    return { success: true, skipped: true, reason: "already_run" };
+  }
+  const startedAt = new Date();
+  await runs.updateOne({ _id: runId }, { $set: { job: "shopee_order_sync", status: "running", startedAt, scheduledTime: new Date(scheduledTime) }, $setOnInsert: { createdAt: startedAt } }, { upsert: true });
+  const from = Math.floor(Date.now() / 1000) - 15 * 86400;
+  const to = Math.floor(Date.now() / 1000);
+  let fetched = 0, saved = 0;
+  const errors = [];
+  try {
+    const shops = await db.collection("shopeeshops").find({ status: "connected" }).toArray();
+    for (let shop of shops) {
+      const sid = String(shop.shopId);
+      try {
+        if (!shop.accessTokenExpiresAt || new Date(shop.accessTokenExpiresAt).getTime() < Date.now() + 60000) shop = await workerShopeeRefresh(env, db, sid);
+        let cursor = "", more = true, iterations = 0, shopFetched = 0, shopSaved = 0;
+        while (more && iterations++ < 50) {
+          const list = await workerShopeeShopCall(env, shop, "/api/v2/order/get_order_list", "GET", { time_range_field: "update_time", time_from: from, time_to: to, page_size: 100, cursor });
+          const response = list.response || list, rows = response.order_list || [];
+          if (!rows.length) break;
+          const sns = rows.map(x => String(x.order_sn || "")).filter(Boolean);
+          // Shopee order detail accepts at most 50 order_sn values per request.
+          for (let offset = 0; offset < sns.length; offset += 50) {
+            const detail = await workerShopeeShopCall(env, shop, "/api/v2/order/get_order_detail", "GET", { order_sn_list: sns.slice(offset, offset + 50).join(","), response_optional_fields: "buyer_user_id,buyer_username,recipient_address,item_list,pay_time,shipping_carrier,package_list,invoice_data" });
+            const orders = detail.response?.order_list || detail.order_list || [];
+            for (const o of orders) {
+              const orderSn = String(o.order_sn || "");
+              if (!orderSn) continue;
+              const previous = await db.collection("shopeeorders").findOne({ shopId: sid, orderSn });
+              const previousItems = new Map((previous?.items || []).map(item => [String(item.itemId || "") + "_" + String(item.modelId || "0"), item]));
+              const items = (o.item_list || []).map(item => {
+                const itemId = String(item.item_id || ""), modelId = String(item.model_id || "0");
+                const oldItem = previousItems.get(itemId + "_" + modelId) || {};
+                return { ...oldItem, itemId, modelId, itemName: String(item.item_name || ""), modelName: String(item.model_name || ""), itemSku: String(item.item_sku || ""), variationSku: String(item.model_sku || ""), quantity: Number(item.model_quantity_purchased ?? item.quantity_purchased) || 0, unitPrice: Number(item.model_discounted_price ?? item.discounted_price ?? item.model_original_price ?? 0), totalPrice: Number(item.model_discounted_price ?? item.discounted_price ?? 0) * (Number(item.model_quantity_purchased ?? item.quantity_purchased) || 0), productId: oldItem.productId || null, variantCode: String(oldItem.variantCode || ""), variantName: String(oldItem.variantName || ""), quantityMultiplier: Math.max(1, Number(oldItem.quantityMultiplier) || 1), mappingStatus: oldItem.mappingStatus || "unmapped", allowStockDeduction: oldItem.allowStockDeduction === true };
+              });
+              const itemKeys = [...new Set(items.map(x => x.itemId))];
+              const maps = itemKeys.length ? await db.collection("shopeeskumappings").find({ shopId: sid, itemId: { $in: itemKeys }, isActive: true }).toArray() : [];
+              const map = new Map(maps.map(x => [x.itemId + "_" + String(x.modelId || "0"), x]));
+              for (const it of items) {
+                const m = map.get(it.itemId + "_" + it.modelId);
+                if (m) {
+                  it.productId = m.productId || null;
+                  it.variantCode = String(m.variantCode || "");
+                  it.variantName = String(m.variantName || "");
+                  it.quantityMultiplier = Math.max(1, Number(m.quantityMultiplier) || 1);
+                  it.mappingStatus = it.productId && it.variantCode ? "mapped" : "unmapped";
+                  it.allowStockDeduction = it.mappingStatus === "mapped" && m.allowStockDeduction === true;
+                }
+              }
+              const doc = { shopId: sid, orderSn, orderStatus: String(o.order_status || "").toUpperCase(), buyerUsername: String(o.buyer_username || ""), buyerUserId: String(o.buyer_user_id || ""), customerName: String(o.recipient_address?.name || o.buyer_username || "Khách Shopee"), recipientName: String(o.recipient_address?.name || ""), recipientPhone: String(o.recipient_address?.phone || ""), recipientAddress: String(o.recipient_address?.full_address || ""), shippingCarrier: String(o.shipping_carrier || ""), paymentMethod: String(o.payment_method || ""), totalAmount: Number(o.total_amount || 0), currency: String(o.currency || "VND"), createTime: o.create_time ? new Date(Number(o.create_time) * 1000) : new Date(), updateTime: o.update_time ? new Date(Number(o.update_time) * 1000) : new Date(), payTime: o.pay_time ? new Date(Number(o.pay_time) * 1000) : null, items, rawData: o, updatedAt: new Date() };
+              await db.collection("shopeeorders").updateOne(
+                { shopId: sid, orderSn },
+                { $set: doc, $setOnInsert: { createdAt: new Date(), stockStatus: "pending", stockDeducted: false, stockReserved: false, returnReceived: false } },
+                { upsert: true },
+              );
+              shopSaved++; shopFetched++;
+            }
+          }
+          cursor = String(response.next_cursor || "");
+          more = Boolean(response.more && cursor);
+        }
+        fetched += shopFetched; saved += shopSaved;
+      } catch (error) { errors.push({ shopId: sid, error: error?.message || String(error) }); }
+    }
+    const result = { success: errors.length === 0, shops: shops.length, fetched, saved, errors };
+    await runs.updateOne({ _id: runId }, { $set: { status: errors.length ? "partial" : "success", finishedAt: new Date(), durationMs: Date.now() - startedAt.getTime(), result } });
+    return result;
+  } catch (error) {
+    await runs.updateOne({ _id: runId }, { $set: { status: "failed", finishedAt: new Date(), error: error?.message || String(error) } });
+    throw error;
+  } finally {
+    await db.collection("worker_cron_locks").updateOne({ _id: lockId, owner: "cloudflare-worker" }, { $set: { lockedUntil: null, owner: "" } }).catch(() => {});
+  }
+}
+
+async function runWorkerShopeeStockSync(env, db, scheduledTime) {
+  const settings = await db.collection("shopeestocksyncsettings").findOne({ _id: "global" }) || { enabled: false, safetyBuffer: 0, maxRetries: 3, retryDelayMs: 2000 };
+  if (settings.enabled !== true) return { success: true, skipped: true, reason: "stock_sync_disabled" };
+  const lockId = "SHOPEE_STOCK_SYNC";
+  const now = new Date();
+  const lock = await db.collection("worker_cron_locks").findOneAndUpdate(
+    { _id: lockId, $or: [{ lockedUntil: null }, { lockedUntil: { $exists: false } }, { lockedUntil: { $lte: now } }] },
+    { $set: { lockedUntil: new Date(now.getTime() + 25 * 60 * 1000), startedAt: now, owner: "cloudflare-worker" }, $setOnInsert: { createdAt: now } },
+    { upsert: true, returnDocument: "after" },
+  ).catch(async error => { if (error?.code === 11000) return null; throw error; });
+  if (!lock) return { success: true, skipped: true, reason: "job_locked" };
+  const runId = "shopee-stock-sync:" + new Date(scheduledTime).toISOString().slice(0, 16);
+  const runs = db.collection("worker_cron_runs");
+  if (await runs.findOne({ _id: runId, status: { $in: ["success", "running"] } })) {
+    await db.collection("worker_cron_locks").updateOne({ _id: lockId }, { $set: { lockedUntil: null, owner: "" } });
+    return { success: true, skipped: true, reason: "already_run" };
+  }
+  const startedAt = new Date();
+  await runs.updateOne({ _id: runId }, { $set: { job: "shopee_stock_sync", status: "running", startedAt, scheduledTime: new Date(scheduledTime) }, $setOnInsert: { createdAt: startedAt } }, { upsert: true });
+  const mappings = await db.collection("shopeeskumappings").find({ isActive: true, allowStockDeduction: true }).toArray();
+  let successCount = 0, failedCount = 0; const results = [];
+  try {
+    for (const mapping of mappings) {
+      const result = { shopId: String(mapping.shopId), itemId: String(mapping.itemId), modelId: String(mapping.modelId || "0"), status: "pending" };
+      try {
+        const shop = await db.collection("shopeeshops").findOne({ shopId: String(mapping.shopId) });
+        if (!shop) throw new Error("Không tìm thấy shop Shopee.");
+        const productId = ObjectId.isValid(String(mapping.productId)) ? new ObjectId(String(mapping.productId)) : mapping.productId;
+        const product = await db.collection("products").findOne({ _id: productId });
+        if (!product) throw new Error("Không tìm thấy sản phẩm nội bộ.");
+        const variant = (product.variants || []).find(v => String(v.variantCode || "") === String(mapping.variantCode || ""));
+        if (!variant) throw new Error("Không tìm thấy variantCode trong sản phẩm.");
+        const shopeeSku = String(mapping.variationSku || mapping.itemSku || "").trim().toUpperCase(), localSku = String(variant.sku || "").trim().toUpperCase();
+        if (!shopeeSku || !localSku || shopeeSku !== localSku) throw new Error("SKU không khớp; bỏ qua đồng bộ tồn an toàn.");
+        let liveShop = shop;
+        if (!shop.accessTokenExpiresAt || new Date(shop.accessTokenExpiresAt).getTime() < Date.now() + 60000) liveShop = await workerShopeeRefresh(env, db, String(mapping.shopId));
+        const base = await workerShopeeShopCall(env, liveShop, "/api/v2/product/get_item_base_info", "GET", { item_id_list: String(mapping.itemId), response_optional_fields: "item_sku,model,has_model,stock_info_v2" }), item = base.response?.item_list?.[0];
+        if (!item) throw new Error("Không tìm thấy sản phẩm live Shopee.");
+        const hasModel = Boolean(item.has_model);
+        if (hasModel) {
+          const models = await workerShopeeShopCall(env, liveShop, "/api/v2/product/get_model_list", "GET", { item_id: Number(mapping.itemId) });
+          if (!(models.response?.model || []).some(x => String(x.model_id) === String(mapping.modelId || "0"))) throw new Error("modelId không tồn tại ở Shopee.");
+        }
+        const buffer = Math.max(0, Math.floor(Number(settings.safetyBuffer) || 0)), multiplier = Math.max(1, Math.floor(Number(mapping.quantityMultiplier) || 1)), available = Math.max(0, Math.floor(Number(variant.qty || 0) - Number(variant.reservedQty || 0) - buffer)), targetQty = Math.floor(available / multiplier);
+        const updated = await workerShopeeShopCall(env, liveShop, "/api/v2/product/update_stock", "POST", { item_id: Number(mapping.itemId), stock_list: [{ model_id: hasModel ? Number(mapping.modelId || "0") : 0, seller_stock: [{ stock: targetQty }] }] }), failure = updated.response?.failure_list?.[0] || updated.failure_list?.[0];
+        if (failure) throw new Error(failure.failed_reason || failure.fail_message || "Shopee từ chối cập nhật tồn.");
+        result.status = "success"; result.targetQty = targetQty; successCount++;
+      } catch (error) { result.status = "failed"; result.message = error?.message || String(error); failedCount++; }
+      results.push(result);
+    }
+    const status = failedCount === 0 ? "success" : successCount ? "partial" : "failed", finishedAt = new Date();
+    const result = { success: failedCount === 0, status, totalCount: mappings.length, successCount, failedCount, results };
+    await db.collection("shopeestocksynclogs").insertOne({ trigger: "worker_cron", status, startedAt, finishedAt, totalCount: mappings.length, successCount, failedCount, results, createdAt: finishedAt });
+    await db.collection("shopeestocksyncsettings").updateOne({ _id: "global" }, { $set: { lastRunAt: startedAt, lastRunStatus: status, lastError: failedCount ? failedCount + "/" + mappings.length + " mapping thất bại." : "", updatedAt: finishedAt }, $setOnInsert: { _id: "global" } }, { upsert: true });
+    await runs.updateOne({ _id: runId }, { $set: { status: failedCount ? "partial" : "success", finishedAt, durationMs: Date.now() - startedAt.getTime(), result } });
+    return result;
+  } catch (error) {
+    await runs.updateOne({ _id: runId }, { $set: { status: "failed", finishedAt: new Date(), error: error?.message || String(error) } });
+    throw error;
+  } finally {
+    await db.collection("worker_cron_locks").updateOne({ _id: lockId, owner: "cloudflare-worker" }, { $set: { lockedUntil: null, owner: "" } }).catch(() => {});
+  }
+}
+
+async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
+  if (cronExpression === "*/5 * * * *") {
+    const client = new MongoClient(env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
+    try {
+      await client.connect();
+      const db = client.db("nhatkhang");
+      const orderResult = await runWorkerShopeeOrderSync(env, db, scheduledTime);
+      const stockResult = await runWorkerShopeeStockSync(env, db, scheduledTime);
+      console.log("[Worker Cron] Shopee order sync:", JSON.stringify(orderResult));
+      console.log("[Worker Cron] Shopee stock sync:", JSON.stringify(stockResult));
+
+      // Auto-reply runs only when enabled and its configured interval has elapsed.
+      const autoReply = await db.collection("shopeeautoreviewsettings").findOne({ _id: "global" });
+      const intervalMs = Math.max(1, Number(autoReply?.intervalMinutes) || 15) * 60 * 1000;
+      const lastRunAt = autoReply?.lastRunAt ? new Date(autoReply.lastRunAt).getTime() : 0;
+      if (autoReply?.enabled === true && Date.now() - lastRunAt >= intervalMs) {
+        const internalRequest = new Request("https://worker.internal/api/shopee/reviews/auto-reply/run", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: "{}",
+        });
+        const internalUrl = new URL(internalRequest.url);
+        const response = await handleShopeeCoreWrites(internalRequest, env, db, corsHeaders(internalRequest), internalUrl);
+        const result = await response.json().catch(() => ({ success: false, message: "Invalid auto-reply response" }));
+        await db.collection("worker_cron_runs").updateOne(
+          { _id: "shopee-auto-review:" + new Date(scheduledTime).toISOString().slice(0, 16) },
+          { $set: { job: "shopee_auto_review", status: result.success ? "success" : "partial", scheduledTime: new Date(scheduledTime), finishedAt: new Date(), result }, $setOnInsert: { createdAt: new Date() } },
+          { upsert: true },
+        );
+        console.log("[Worker Cron] Shopee auto review:", JSON.stringify(result));
+      }
+    } finally { await client.close().catch(() => {}); }
+    return;
+  }
+  if (cronExpression !== "17 20 * * *") {
+    console.warn("[Worker Cron] No handler registered for cron:", cronExpression);
+    return;
+  }
+  if (!env.MONGODB_URI) throw new Error("Missing MONGODB_URI for scheduled Worker");
+  const client = new MongoClient(env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
+  const startedAt = new Date();
+  const dayKey = new Date(scheduledTime).toISOString().slice(0, 10);
+  const runId = "inventory-reservation:" + dayKey;
+  try {
+    await client.connect();
+    const db = client.db("nhatkhang");
+    const runs = db.collection("worker_cron_runs");
+    await runs.updateOne(
+      { _id: runId },
+      { $set: { job: "inventory_reservation_reconciliation", status: "running", startedAt, scheduledTime: new Date(scheduledTime) }, $setOnInsert: { createdAt: startedAt } },
+      { upsert: true },
+    );
+    const result = await reconcileWorkerInventoryReservations(db);
+    await runs.updateOne(
+      { _id: runId },
+      { $set: { status: result.success ? (result.blocked ? "blocked" : "success") : "skipped", finishedAt: new Date(), durationMs: Date.now() - startedAt.getTime(), result } },
+    );
+    console.log("[Worker Cron] Inventory reservation reconciliation:", JSON.stringify(result.summary || result));
+  } catch (error) {
+    await client.db("nhatkhang").collection("worker_cron_runs").updateOne(
+      { _id: runId },
+      { $set: { status: "failed", finishedAt: new Date(), durationMs: Date.now() - startedAt.getTime(), error: error?.message || String(error) } },
+      { upsert: true },
+    ).catch(() => {});
+    console.error("[Worker Cron] Inventory reservation reconciliation failed:", error);
+    throw error;
+  } finally {
+    await client.close().catch(() => {});
+  }
+}
+
 export default {
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(runWorkerScheduledJob(env, controller.cron, controller.scheduledTime));
+  },
+
   async scheduled(controller, env, ctx) {
     ctx.waitUntil(runWorkerScheduledJob(env, controller.cron, controller.scheduledTime));
   },
