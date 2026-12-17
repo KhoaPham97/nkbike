@@ -2696,7 +2696,7 @@ function workerExtractStatementRevenue(text, periodKey) {
   const raw = String(text || "").replace(/\u00a0/g, " ").replace(/[\t ]+/g, " ").trim();
   if (!raw) return null;
   const findAmountAfter = label => {
-    const escaped = label.replace(/[.*+?^$()|[\]\\]/g, "\\async function handleShopeeCoreWrites(request,env,db,headers,url) {");
+    const escaped = label.replace(/[.*+?^$()|[\]\\]/g, match => "\\" + match);
     const match = raw.match(new RegExp(escaped + "[\\s:：]*([−–-]?\\s*₫?\\s*\\(?\\d[\\d.,\\s]*\\)?)", "i"));
     if (!match) return null;
     const value = workerParseMoney(match[1].replace(/[−–]/g, "-"));
