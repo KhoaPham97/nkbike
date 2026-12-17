@@ -1622,7 +1622,12 @@ async function handleOrderLifecycle(request,env,db,headers,url,client) {
     }
     order.paidAmount=0;order.debt=0;order.paymentStatus="cancelled";
    }
-   order.status=next;order.updated_at=new Date();await orders.replaceOne({_id:order._id},order,{session});updated=order;
+   order.status=next;order.updated_at=new Date();await orders.replaceOne({_id:order._id},order,{session});
+   if(order.customerId&&(next==="cancelled"||path==="/api/orders/pay-debt")){
+    const customer=await db.collection("customers").findOne({_id:order.customerId},{session});
+    if(customer){const customerOrders=await orders.find({customerId:customer._id,status:{$ne:"cancelled"}},{session,projection:{paidAmount:1,debt:1}}).toArray();customer.totalOrders=customerOrders.length;customer.totalSpent=customerOrders.reduce((s,o)=>s+(Number(o.paidAmount)||0),0);customer.debt=customerOrders.reduce((s,o)=>s+Math.max(0,Number(o.debt)||0),0);customer.updated_at=new Date();await db.collection("customers").replaceOne({_id:customer._id},customer,{session});}
+   }
+   updated=order;
   });return json({success:true,message:next==="completed"?"Đơn hoàn tất, đã xuất kho FIFO":next==="cancelled"?"Đã hủy đơn và nhả/hoàn kho":"Cập nhật trạng thái đơn hàng thành công",order:updated,stock},200,headers);
   }catch(e){return json({success:false,message:e.message||"Không cập nhật được trạng thái đơn."},400,headers);}finally{await session.endSession().catch(()=>{});}
  }
