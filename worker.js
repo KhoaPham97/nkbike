@@ -1562,6 +1562,7 @@ async function handleOrderCreate(request,env,db,headers,client) {
 }
 
 
+// Order status, FIFO stock, customer debt and order price sync operations.
 async function handleOrderLifecycle(request,env,db,headers,url,client) {
  const path=url.pathname.replace(/\/+$/,"")||"/",orders=db.collection("orders"),products=db.collection("products"),batches=db.collection("inventorybatches"),histories=db.collection("inventoryhistories");
  const statusRoute=path.match(/^\/api\/orders\/([^/]+)\/status$/),id=statusRoute?.[1];
