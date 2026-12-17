@@ -1993,7 +1993,7 @@ async function handleShopeeChat(request, env, db, headers, url) {
       note: "Nhiệm vụ chỉ được tạo để nhân viên kiểm tra; không tự gửi tin nhắn." }, 200, headers);
   }
 
-  const taskMatch = path.match(/^\\/api\\/shopee\\/chat\\/review-tasks\\/([^/]+)$/);
+  const taskMatch = path.match(/^\/api\/shopee\/chat\/review-tasks\/([^/]+)$/);
   if (taskMatch && request.method === "PATCH") {
     if (!ObjectId.isValid(taskMatch[1])) return json({ success: false, message: "ID nhiệm vụ không hợp lệ." }, 400, headers);
     const status = String(body.status || "").trim();
@@ -2043,7 +2043,7 @@ async function handleShopeeChat(request, env, db, headers, url) {
       more: Boolean(result.response?.page_result?.more),
       nextCursor: result.response?.page_result?.next_cursor?.next_message_time_nano || null }, 200, headers);
   }
-  const conversation = path.match(/^\\/api\\/shopee\\/chat\\/conversations\\/([^/]+)\\/messages$/);
+  const conversation = path.match(/^\/api\/shopee\/chat\/conversations\/([^/]+)\/messages$/);
   if (conversation && request.method === "GET") {
     const conversationId = decodeURIComponent(conversation[1]);
     const result = await workerShopeeShopCall(env, shopWithToken, "/api/v2/sellerchat/get_message_list", "GET", {
@@ -2066,7 +2066,7 @@ async function handleShopeeChat(request, env, db, headers, url) {
     return json({ success: true, messages: saved, nextOffset: result.response?.page_result?.next_offset || "",
       pageSize: messages.length }, 200, headers);
   }
-  const send = path.match(/^\\/api\\/shopee\\/chat\\/conversations\\/([^/]+)\\/messages$/);
+  const send = path.match(/^\/api\/shopee\/chat\/conversations\/([^/]+)\/messages$/);
   if (send && request.method === "POST") {
     const toId = String(body.toId || ""), message = String(body.text || "").trim();
     if (!toId || !message || message.length > 5000) return json({ success: false, message: "Thiếu người nhận/nội dung hoặc nội dung vượt 5.000 ký tự." }, 400, headers);
@@ -2080,7 +2080,7 @@ async function handleShopeeChat(request, env, db, headers, url) {
       { $set: saved, $setOnInsert: { createdAt: new Date() } }, { upsert: true });
     return json({ success: true, message: saved }, 200, headers);
   }
-  const read = path.match(/^\\/api\\/shopee\\/chat\\/conversations\\/([^/]+)\\/read$/);
+  const read = path.match(/^\/api\/shopee\/chat\/conversations\/([^/]+)\/read$/);
   if (read && request.method === "POST") {
     const lastReadMessageId = String(body.lastReadMessageId || "");
     if (!lastReadMessageId) return json({ success: false, message: "Thiếu lastReadMessageId." }, 400, headers);
