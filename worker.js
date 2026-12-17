@@ -4056,12 +4056,17 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
     const minuteKey = time.toISOString().slice(0, 16);
     if (cronExpression === "*/5 * * * *") {
       await runWorkerCronTask(db, "shopee_order_sync", "shopee-order-sync:" + minuteKey, scheduledTime, () => runWorkerShopeeOrderSync(env, db, scheduledTime));
-      await runWorkerCronTask(db, "shopee_stock_sync", "shopee-stock-sync:" + minuteKey, scheduledTime, () => runWorkerShopeeStockSync(env, db, scheduledTime));
+      const stockSyncSettings = await db.collection("shopeestocksyncsettings").findOne({ _id: "global" });
+      const stockSyncIntervalMinutes = Math.max(5, Number(stockSyncSettings?.intervalMinutes) || 5);
+      const stockSyncLastRunAt = stockSyncSettings?.lastRunAt ? new Date(stockSyncSettings.lastRunAt).getTime() : 0;
+      if (stockSyncSettings?.enabled === true && scheduledTime - stockSyncLastRunAt >= stockSyncIntervalMinutes * 60000) {
+        await runWorkerCronTask(db, "shopee_stock_sync", "shopee-stock-sync:" + minuteKey, scheduledTime, () => runWorkerShopeeStockSync(env, db, scheduledTime));
+      }
 
       // Read auto-stock settings first. Do not create noisy "skipped" history rows
       // while disabled or while the configured interval has not elapsed.
       const autoStockSettings = await db.collection("shopeeautostocksettings").findOne({ _id: "SHOPEE_AUTO_STOCK" });
-      const autoStockIntervalMinutes = 5;
+      const autoStockIntervalMinutes = Math.max(5, Number(autoStockSettings?.intervalMinutes) || 5);
       const autoStockLastRunAt = autoStockSettings?.lastRunAt ? new Date(autoStockSettings.lastRunAt).getTime() : 0;
       if (autoStockSettings?.enabled === true && scheduledTime - autoStockLastRunAt >= autoStockIntervalMinutes * 60000) {
         await runWorkerCronTask(db, "shopee_auto_stock", "shopee-auto-stock:" + minuteKey, scheduledTime, async () => {
@@ -4075,7 +4080,7 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
 
       // Auto-review only writes a run record when enabled and due.
       const autoReviewSettings = await db.collection("shopeeautoreviewsettings").findOne({ _id: "global" });
-      const autoReviewIntervalMs = 5 * 60000;
+      const autoReviewIntervalMs = Math.max(5, Number(autoReviewSettings?.intervalMinutes) || 5) * 60000;
       const autoReviewLastRunAt = autoReviewSettings?.lastRunAt ? new Date(autoReviewSettings.lastRunAt).getTime() : 0;
       if (autoReviewSettings?.enabled === true && scheduledTime - autoReviewLastRunAt >= autoReviewIntervalMs) {
         await runWorkerCronTask(db, "shopee_auto_review", "shopee-auto-review:" + minuteKey, scheduledTime, async () => {
@@ -4238,9 +4243,9 @@ export default {
         const jobs = [
           { id: "cron_dispatcher", name: "Bộ điều phối Cron", cron: "Theo lịch Worker", timezone: "UTC" },
           { id: "shopee_order_sync", name: "Đồng bộ đơn Shopee", cron: "* * * * * · thực thi mỗi 5 phút", timezone: "UTC" },
-          { id: "shopee_auto_stock", name: "Tự động xử lý đơn và tồn kho", cron: "*/5 * * * * · mỗi 5 phút nếu bật", timezone: "UTC", enabled: autoStockSettings?.enabled === true },
-          { id: "shopee_stock_sync", name: "Đồng bộ tồn kho lên Shopee", cron: "* * * * * · thực thi mỗi 5 phút", timezone: "UTC", enabled: stockSyncSettings?.enabled === true },
-          { id: "shopee_auto_review", name: "Tự động trả lời đánh giá", cron: "*/5 * * * * · mỗi 5 phút nếu bật", timezone: "UTC", enabled: autoReviewSettings?.enabled === true },
+          { id: "shopee_auto_stock", name: "Tự động xử lý đơn và tồn kho", cron: `Mỗi ${Math.max(5, Number(autoStockSettings?.intervalMinutes) || 5)} phút`, timezone: "UTC", enabled: autoStockSettings?.enabled === true, intervalMinutes: Math.max(5, Number(autoStockSettings?.intervalMinutes) || 5) },
+          { id: "shopee_stock_sync", name: "Đồng bộ tồn kho lên Shopee", cron: `Mỗi ${Math.max(5, Number(stockSyncSettings?.intervalMinutes) || 5)} phút`, timezone: "UTC", enabled: stockSyncSettings?.enabled === true, intervalMinutes: Math.max(5, Number(stockSyncSettings?.intervalMinutes) || 5) },
+          { id: "shopee_auto_review", name: "Tự động trả lời đánh giá", cron: `Mỗi ${Math.max(5, Number(autoReviewSettings?.intervalMinutes) || 5)} phút`, timezone: "UTC", enabled: autoReviewSettings?.enabled === true, intervalMinutes: Math.max(5, Number(autoReviewSettings?.intervalMinutes) || 5) },
           { id: "shopee_review_sync", name: "Đồng bộ đánh giá (6 giờ/lần)", cron: "*/5 * * * * · mỗi 5 phút", timezone: "UTC" },
           { id: "shopee_document_poll", name: "Kiểm tra chứng từ", cron: "*/5 * * * * · mỗi 5 phút", timezone: "UTC" },
           { id: "shopee_monthly_documents", name: "Tạo chứng từ tháng trước (08:01 ngày 2 Việt Nam)", cron: "*/5 * * * * · lịch tháng vẫn giữ điều kiện ngày 2 lúc 08:00 Việt Nam", timezone: "UTC" },
