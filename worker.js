@@ -1,3 +1,4 @@
+// Shopee Worker route parity: documents, stock aliases, and return receiving.
 import { MongoClient, ObjectId } from "mongodb";
 import bcrypt from "bcryptjs";
 
