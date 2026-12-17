@@ -963,6 +963,14 @@ async function handleInventoryReservations(request, env, db, headers, url) {
   };
   for(const order of websiteOrders)for(const item of order.items||[])addOrder("website",order,item,Math.max(0,Number(item.qty)||0));
   for(const order of shopeeOrders)for(const item of order.items||[])addOrder("shopee",order,item,Math.max(0,Number(item.reservedQty)||0));
+  for (const product of products) {
+    if (!rows.has(String(product._id))) continue;
+    if (Array.isArray(product.variants) && product.variants.length) {
+      for (const variant of product.variants) ensure(product, variant.variantCode, variant.name);
+    } else {
+      ensure(product, "", "");
+    }
+  }
   let result=Array.from(rows.values()).map(row=>{
     const variants=Array.from(row.variants.values()).map(v=>{v.orders.sort((a,b)=>new Date(b.createdAt||0)-new Date(a.createdAt||0));v.availableQty=Math.max(0,v.physicalQty-v.websiteReservedQty-v.shopeeReservedQty);v.totalOrders=v.orders.length;return v;});
     row.variants=variants;row.physicalQty=variants.reduce((n,v)=>n+v.physicalQty,0);row.totalOrders=variants.reduce((n,v)=>n+v.totalOrders,0);row.availableQty=Math.max(0,row.physicalQty-row.websiteReservedQty-row.shopeeReservedQty);row.hasReservation=row.websiteReservedQty>0||row.shopeeReservedQty>0;return row;
