@@ -3108,6 +3108,23 @@ async function handleUserMutations(request,env,db,headers,url) {
 }
 
 
+async function workerShopeeFetch(env, targetUrl, init = {}) {
+ const proxyUrl=String(env.SHOPEE_EGRESS_PROXY_URL||"").trim();
+ if(!proxyUrl) return fetch(targetUrl,init);
+ const proxyToken=String(env.SHOPEE_EGRESS_PROXY_TOKEN||"").trim();
+ if(!proxyToken) throw new Error("Đã cấu hình SHOPEE_EGRESS_PROXY_URL nhưng thiếu SHOPEE_EGRESS_PROXY_TOKEN.");
+ const target=new URL(String(targetUrl));
+ if(target.protocol!=="https:"||target.hostname!=="partner.shopeemobile.com") throw new Error("Shopee egress proxy chỉ cho phép partner.shopeemobile.com qua HTTPS.");
+ const headers=new Headers({
+  "Authorization":"Bearer "+proxyToken,
+  "X-Target-Url":target.toString(),
+  "X-Target-Method":String(init.method||"GET").toUpperCase(),
+  "Content-Type":String(new Headers(init.headers||{}).get("content-type")||"application/json"),
+ });
+ const body=init.body===undefined||init.body===null?undefined:init.body;
+ return fetch(proxyUrl,{method:"POST",headers,body,signal:init.signal||AbortSignal.timeout(35000)});
+}
+
 async function workerShopeeSign(message,key) {
  const bytes=new TextEncoder().encode(String(key)),data=new TextEncoder().encode(String(message));
  const cryptoKey=await crypto.subtle.importKey("raw",bytes,{name:"HMAC",hash:"SHA-256"},false,["sign"]);
@@ -3134,7 +3151,7 @@ async function workerShopeeReplyComment(env,shop,commentList) {
   for(const [k,v] of Object.entries({partner_id:cfg.partnerId,timestamp:ts,access_token:token,shop_id:shopId,sign}))u.searchParams.set(k,String(v));
    // Shopee v2.product.reply_comment expects comment_list in the JSON request body,
    // while only partner/authentication fields belong in the query string.
-  const res=await fetch(u.toString(),{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(payload),signal:AbortSignal.timeout(30000)});
+  const res=await workerShopeeFetch(env,u.toString(),{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(payload),signal:AbortSignal.timeout(35000)});
   const data=await res.json().catch(()=>({}));
   if(!res.ok||data.error||data.message==="There is no any param in query."){
     const requestId=String(data.request_id||data.requestId||"");
@@ -3153,7 +3170,7 @@ async function workerShopeeShopCall(env,shop,path,method="GET",body={}) {
    if(v===undefined||v===null||v==="")continue;
    u.searchParams.set(k,Array.isArray(v)?v.join(","):String(v));
  }
- const res=await fetch(u.toString(),{method,headers:{"content-type":"application/json"},body:method==="GET"?undefined:JSON.stringify(body),signal:AbortSignal.timeout(30000)});
+ const res=await workerShopeeFetch(env,u.toString(),{method,headers:{"content-type":"application/json"},body:method==="GET"?undefined:JSON.stringify(body),signal:AbortSignal.timeout(35000)});
  const data=await res.json().catch(()=>({}));
  if(!res.ok||data.error){
    const message=String(data.message||data.msg||data.error||"Shopee API request failed");
@@ -3171,7 +3188,7 @@ async function workerShopeeRefresh(env,db,shopId) {
   url.searchParams.set("partner_id",cfg.partnerId);
   url.searchParams.set("timestamp",String(ts));
   url.searchParams.set("sign",sign);
-  const response=await fetch(url.toString(),{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({partner_id:Number(cfg.partnerId),shop_id:Number(shop.shopId),refresh_token:shop.refreshToken}),signal:AbortSignal.timeout(30000)});
+  const response=await workerShopeeFetch(env,url.toString(),{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({partner_id:Number(cfg.partnerId),shop_id:Number(shop.shopId),refresh_token:shop.refreshToken}),signal:AbortSignal.timeout(35000)});
   const data=await response.json().catch(()=>({}));
   if(!response.ok||data.error||data.access_token===undefined){
     const requestId=String(data.request_id||data.requestId||"");
@@ -3186,7 +3203,7 @@ async function workerShopeeCallback(request,env,db,headers,url) {
  const redirect=new URL(cfg.frontend);if(!code||!shopId){redirect.searchParams.set("shopee","error");redirect.searchParams.set("message","Callback Shopee thiếu code/shop_id.");return Response.redirect(redirect.toString(),302);}
  try{
   const path="/api/v2/auth/token/get",ts=Math.floor(Date.now()/1000),sign=await workerShopeeSign(cfg.partnerId+path+ts+code+shopId,cfg.partnerKey);
-  const response=await fetch(cfg.baseUrl+path,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({partner_id:Number(cfg.partnerId),shop_id:Number(shopId),code,timestamp:ts,sign}),signal:AbortSignal.timeout(30000)});
+  const response=await workerShopeeFetch(env,cfg.baseUrl+path,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({partner_id:Number(cfg.partnerId),shop_id:Number(shopId),code,timestamp:ts,sign}),signal:AbortSignal.timeout(35000)});
   const data=await response.json().catch(()=>({}));if(!response.ok||data.error)throw new Error(data.message||data.error||"Shopee authorization exchange failed");
   const doc={shopId:String(shopId),accessToken:data.access_token,refreshToken:data.refresh_token,accessTokenExpiresAt:new Date(Date.now()+Number(data.expire_in||14400)*1000),status:"connected",lastConnectedAt:new Date(),updatedAt:new Date(),rawData:data};
   await db.collection("shopeeshops").updateOne({shopId:String(shopId)},{$set:doc,$setOnInsert:{createdAt:new Date()}},{upsert:true});
@@ -3313,7 +3330,7 @@ async function handleShopeeCoreWrites(request,env,db,headers,url,client) {
   const order_list=resolved.map(x=>({order_sn:x.order_sn,package_number:x.package_number}));if(path.endsWith("/parameters")){const result=await workerShopeeShopCall(env,shop,"/api/v2/logistics/get_shipping_document_parameter","POST",{order_list});const list=result.response?.result_list||[];return json({success:true,requestId:result.request_id||null,data:list.map(entry=>{const p=resolved.find(x=>x.order_sn===String(entry.order_sn)&&(!entry.package_number||x.package_number===String(entry.package_number)));return p?{...entry,tracking_number:p.tracking_number}:entry;})},200,headers);}
   if(path.endsWith("/create")){const param=await workerShopeeShopCall(env,shop,"/api/v2/logistics/get_shipping_document_parameter","POST",{order_list}),list=param.response?.result_list||[],payload=resolved.map(pkg=>{const p=list.find(x=>String(x.order_sn)===pkg.order_sn&&(!x.package_number||String(x.package_number)===pkg.package_number));if(p?.fail_error)throw new Error(p.fail_message||p.fail_error);const type=pkg.shippingDocumentType||p?.suggest_shipping_document_type,choices=p?.selectable_shipping_document_type||[];if(!type||choices.length&&!choices.includes(type))throw new Error("Loại vận đơn không hợp lệ cho đơn "+pkg.order_sn);return {...pkg,shipping_document_type:type};});const result=await workerShopeeShopCall(env,shop,"/api/v2/logistics/create_shipping_document","POST",{order_list:payload});return json({success:true,requestId:result.request_id||null,data:result.response?.result_list||[]},200,headers);}
   if(path.endsWith("/result")){const result=await workerShopeeShopCall(env,shop,"/api/v2/logistics/get_shipping_document_result","POST",{order_list});return json({success:true,requestId:result.request_id||null,data:result.response?.result_list||[]},200,headers);}
-  const types=[...new Set(resolved.map(x=>x.shippingDocumentType).filter(Boolean))];if(types.length>1)throw new Error("Tải riêng các nhóm có loại vận đơn khác nhau.");const cfg=workerShopeeConfig(env),apiPath="/api/v2/logistics/download_shipping_document",ts=Math.floor(Date.now()/1000),sign=await workerShopeeSign(cfg.partnerId+apiPath+ts+shop.accessToken+shop.shopId,cfg.partnerKey),u=new URL(cfg.baseUrl+apiPath);for(const [k,v] of Object.entries({partner_id:cfg.partnerId,timestamp:ts,access_token:shop.accessToken,shop_id:shop.shopId,sign}))u.searchParams.set(k,String(v));const response=await fetch(u.toString(),{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({order_list, ...(types[0]?{shipping_document_type:types[0]}:{})}),signal:AbortSignal.timeout(30000)}),type=response.headers.get("content-type")||"application/pdf";if(type.includes("application/json")){const error=await response.json().catch(()=>({}));return json({success:false,message:error.message||error.msg||error.error||"Shopee không tạo được vận đơn.",code:error.error||null,requestId:error.request_id||null},400,headers);}if(!response.ok)return json({success:false,message:"Tải vận đơn Shopee thất bại ("+response.status+")"},400,headers);const outHeaders=new Headers(headers);outHeaders.set("Content-Type",type);outHeaders.set("Content-Disposition","attachment; filename=shopee-waybills.pdf");return new Response(response.body,{status:200,headers:outHeaders});
+  const types=[...new Set(resolved.map(x=>x.shippingDocumentType).filter(Boolean))];if(types.length>1)throw new Error("Tải riêng các nhóm có loại vận đơn khác nhau.");const cfg=workerShopeeConfig(env),apiPath="/api/v2/logistics/download_shipping_document",ts=Math.floor(Date.now()/1000),sign=await workerShopeeSign(cfg.partnerId+apiPath+ts+shop.accessToken+shop.shopId,cfg.partnerKey),u=new URL(cfg.baseUrl+apiPath);for(const [k,v] of Object.entries({partner_id:cfg.partnerId,timestamp:ts,access_token:shop.accessToken,shop_id:shop.shopId,sign}))u.searchParams.set(k,String(v));const response=await workerShopeeFetch(env,u.toString(),{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({order_list, ...(types[0]?{shipping_document_type:types[0]}:{})}),signal:AbortSignal.timeout(35000)}),type=response.headers.get("content-type")||"application/pdf";if(type.includes("application/json")){const error=await response.json().catch(()=>({}));return json({success:false,message:error.message||error.msg||error.error||"Shopee không tạo được vận đơn.",code:error.error||null,requestId:error.request_id||null},400,headers);}if(!response.ok)return json({success:false,message:"Tải vận đơn Shopee thất bại ("+response.status+")"},400,headers);const outHeaders=new Headers(headers);outHeaders.set("Content-Type",type);outHeaders.set("Content-Disposition","attachment; filename=shopee-waybills.pdf");return new Response(response.body,{status:200,headers:outHeaders});
  }
 
 
