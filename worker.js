@@ -3512,6 +3512,16 @@ async function runWorkerLowStockAlert(env, db, scheduledTime) {
   }
 }
 
+async function ensureWorkerCronRun(db, job, id, scheduledTime, result) {
+  const now = new Date();
+  const status = result?.skipped ? "skipped" : result?.success === false ? "partial" : "success";
+  await db.collection("worker_cron_runs").updateOne(
+    { _id: id },
+    { $setOnInsert: { job, status, scheduledTime: new Date(scheduledTime), startedAt: new Date(scheduledTime), finishedAt: now, result: result || {}, createdAt: now } },
+    { upsert: true },
+  );
+}
+
 async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
   if (!env.MONGODB_URI) throw new Error("Missing MONGODB_URI for scheduled Worker");
   const client = new MongoClient(env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
@@ -3524,6 +3534,7 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
       const hour = cronTime.getUTCHours();
       if (minute % 5 === 0) {
         const orderResult = await runWorkerShopeeOrderSync(env, db, scheduledTime);
+        await ensureWorkerCronRun(db, "shopee_order_sync", "shopee-order-sync:" + new Date(scheduledTime).toISOString().slice(0, 16), scheduledTime, orderResult);
         console.log("[Worker Cron] Shopee order sync:", JSON.stringify(orderResult));
         const autoStockSettings = await db.collection("shopeeautostocksettings").findOne({ _id: "SHOPEE_AUTO_STOCK" });
         if (autoStockSettings?.enabled === true) {
@@ -3532,8 +3543,11 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
           const result = await response.json().catch(() => ({ success: false, message: "Invalid auto-stock response" }));
           await db.collection("worker_cron_runs").updateOne({ _id: "shopee-auto-stock:" + new Date(scheduledTime).toISOString().slice(0, 16) }, { $set: { job: "shopee_auto_stock", status: result.success ? "success" : "partial", scheduledTime: new Date(scheduledTime), finishedAt: new Date(), result }, $setOnInsert: { createdAt: new Date() } }, { upsert: true });
           console.log("[Worker Cron] Shopee auto stock:", JSON.stringify(result));
+        } else {
+          await ensureWorkerCronRun(db, "shopee_auto_stock", "shopee-auto-stock:" + new Date(scheduledTime).toISOString().slice(0, 16), scheduledTime, { success: true, skipped: true, reason: "auto_stock_disabled" });
         }
         const stockResult = await runWorkerShopeeStockSync(env, db, scheduledTime);
+        await ensureWorkerCronRun(db, "shopee_stock_sync", "shopee-stock-sync:" + new Date(scheduledTime).toISOString().slice(0, 16), scheduledTime, stockResult);
         console.log("[Worker Cron] Shopee stock sync:", JSON.stringify(stockResult));
         const autoReply = await db.collection("shopeeautoreviewsettings").findOne({ _id: "global" });
         const intervalMs = Math.max(1, Number(autoReply?.intervalMinutes) || 15) * 60000;
@@ -3544,10 +3558,13 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
           const result = await response.json().catch(() => ({ success: false, message: "Invalid auto-review response" }));
           await db.collection("worker_cron_runs").updateOne({ _id: "shopee-auto-review:" + new Date(scheduledTime).toISOString().slice(0, 16) }, { $set: { job: "shopee_auto_review", status: result.success ? "success" : "partial", scheduledTime: new Date(scheduledTime), finishedAt: new Date(), result }, $setOnInsert: { createdAt: new Date() } }, { upsert: true });
           console.log("[Worker Cron] Shopee auto review:", JSON.stringify(result));
+        } else {
+          await ensureWorkerCronRun(db, "shopee_auto_review", "shopee-auto-review:" + new Date(scheduledTime).toISOString().slice(0, 16), scheduledTime, { success: true, skipped: true, reason: "auto_review_disabled_or_interval_not_reached" });
         }
       }
       if (minute % 2 === 0) {
         const result = await runWorkerShopeeDocumentPoll(env, db, scheduledTime);
+        await ensureWorkerCronRun(db, "shopee_document_poll", "shopee-document-poll:" + new Date(scheduledTime).toISOString().slice(0, 16), scheduledTime, result);
         console.log("[Worker Cron] Shopee document poll:", JSON.stringify(result));
       }
 
@@ -3560,12 +3577,14 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
       }
       if (minute === 1 && hour % 6 === 0) {
         const reviewResult = await runWorkerShopeeReviewSync(env, db, scheduledTime);
+        await ensureWorkerCronRun(db, "shopee_review_sync", "shopee-review-sync:" + new Date(scheduledTime).toISOString().slice(0, 13), scheduledTime, reviewResult);
         console.log("[Worker Cron] Shopee review sync:", JSON.stringify(reviewResult));
       }
       return;
     }
     if (cronExpression === "0 1 * * *") {
       const result = await runWorkerLowStockAlert(env, db, scheduledTime);
+      await ensureWorkerCronRun(db, "low_stock_alert", "low-stock-alert:" + new Date(scheduledTime).toISOString().slice(0, 10), scheduledTime, result);
       console.log("[Worker Cron] Low stock alert:", JSON.stringify(result));
       const startedAt = new Date();
       const dayKey = new Date(scheduledTime).toISOString().slice(0, 10);
