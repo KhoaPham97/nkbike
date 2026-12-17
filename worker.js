@@ -2514,6 +2514,100 @@ async function handleUserMutations(request,env,db,headers,url) {
  return json({success:false,error:"API_NOT_MIGRATED",path},501,headers);
 }
 
+
+async function workerShopeeSign(message,key) {
+ const bytes=new TextEncoder().encode(String(key)),data=new TextEncoder().encode(String(message));
+ const cryptoKey=await crypto.subtle.importKey("raw",bytes,{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+ const sig=new Uint8Array(await crypto.subtle.sign("HMAC",cryptoKey,data));
+ return [...sig].map(x=>x.toString(16).padStart(2,"0")).join("");
+}
+function workerShopeeConfig(env) {
+ const partnerId=String(env.SHOPEE_PARTNER_ID||""),partnerKey=String(env.SHOPEE_PARTNER_KEY||"");
+ if(!partnerId||!partnerKey)throw new Error("Worker thiếu SHOPEE_PARTNER_ID hoặc SHOPEE_PARTNER_KEY secrets.");
+ const live=/^(production|live)$/i.test(String(env.SHOPEE_ENV||"sandbox"));
+ return {partnerId,partnerKey,baseUrl:String(env.SHOPEE_API_BASE_URL||(live?"https://partner.shopeemobile.com":"https://partner.test-stable.shopeemobile.com")).replace(/\/+$/,""),redirectUri:String(env.SHOPEE_REDIRECT_URI||""),frontend:String(env.SHOPEE_FRONTEND_URL||"https://nk-admin.onrender.com/admin")};
+}
+async function workerShopeePublicUrl(env,path) {
+ const cfg=workerShopeeConfig(env);if(!cfg.redirectUri)throw new Error("Thiếu SHOPEE_REDIRECT_URI Worker secret.");
+ const ts=Math.floor(Date.now()/1000),sign=await workerShopeeSign(cfg.partnerId+path+ts,cfg.partnerKey);
+ const u=new URL(cfg.baseUrl+path);u.searchParams.set("partner_id",cfg.partnerId);u.searchParams.set("timestamp",String(ts));u.searchParams.set("sign",sign);u.searchParams.set("redirect",cfg.redirectUri);return u.toString();
+}
+async function workerShopeeShopCall(env,shop,path,method="GET",body={}) {
+ const cfg=workerShopeeConfig(env),ts=Math.floor(Date.now()/1000),token=String(shop.accessToken||""),shopId=String(shop.shopId||"");
+ if(!token||!shopId)throw new Error("Shop Shopee chưa có access token.");
+ const sign=await workerShopeeSign(cfg.partnerId+path+ts+token+shopId,cfg.partnerKey);
+ const u=new URL(cfg.baseUrl+path);for(const [k,v] of Object.entries({partner_id:cfg.partnerId,timestamp:ts,access_token:token,shop_id:shopId,sign}))u.searchParams.set(k,String(v));
+ const res=await fetch(u.toString(),{method,headers:{"content-type":"application/json"},body:method==="GET"?undefined:JSON.stringify(body),signal:AbortSignal.timeout(30000)});
+ const data=await res.json().catch(()=>({}));
+ if(!res.ok||data.error)throw new Error(data.message||data.msg||data.error||"Shopee API request failed (HTTP "+res.status+")");
+ return data;
+}
+async function workerShopeeRefresh(env,db,shopId) {
+ const cfg=workerShopeeConfig(env),shop=await db.collection("shopeeshops").findOne({shopId:String(shopId)});
+ if(!shop||!shop.refreshToken)throw new Error("Không tìm thấy shop hoặc refresh token.");
+ const path="/api/v2/auth/access_token/get",ts=Math.floor(Date.now()/1000),sign=await workerShopeeSign(cfg.partnerId+path+ts+shop.refreshToken+shop.shopId,cfg.partnerKey);
+ const response=await fetch(cfg.baseUrl+path,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({partner_id:Number(cfg.partnerId),shop_id:Number(shop.shopId),refresh_token:shop.refreshToken,timestamp:ts,sign}),signal:AbortSignal.timeout(30000)});
+ const data=await response.json().catch(()=>({}));if(!response.ok||data.error)throw new Error(data.message||data.error||"Shopee refresh token failed");
+ const update={accessToken:data.access_token,refreshToken:data.refresh_token||shop.refreshToken,accessTokenExpiresAt:new Date(Date.now()+Number(data.expire_in||14400)*1000),lastRefreshedAt:new Date(),status:"connected",updatedAt:new Date()};
+ await db.collection("shopeeshops").updateOne({shopId:String(shopId)},{$set:update});return {...shop,...update};
+}
+async function workerShopeeCallback(request,env,db,headers,url) {
+ const cfg=workerShopeeConfig(env),code=url.searchParams.get("code"),shopId=url.searchParams.get("shop_id")||url.searchParams.get("shopid");
+ const redirect=new URL(cfg.frontend);if(!code||!shopId){redirect.searchParams.set("shopee","error");redirect.searchParams.set("message","Callback Shopee thiếu code/shop_id.");return Response.redirect(redirect.toString(),302);}
+ try{
+  const path="/api/v2/auth/token/get",ts=Math.floor(Date.now()/1000),sign=await workerShopeeSign(cfg.partnerId+path+ts+code+shopId,cfg.partnerKey);
+  const response=await fetch(cfg.baseUrl+path,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({partner_id:Number(cfg.partnerId),shop_id:Number(shopId),code,timestamp:ts,sign}),signal:AbortSignal.timeout(30000)});
+  const data=await response.json().catch(()=>({}));if(!response.ok||data.error)throw new Error(data.message||data.error||"Shopee authorization exchange failed");
+  const doc={shopId:String(shopId),accessToken:data.access_token,refreshToken:data.refresh_token,accessTokenExpiresAt:new Date(Date.now()+Number(data.expire_in||14400)*1000),status:"connected",lastConnectedAt:new Date(),updatedAt:new Date(),rawData:data};
+  await db.collection("shopeeshops").updateOne({shopId:String(shopId)},{$set:doc,$setOnInsert:{createdAt:new Date()}},{upsert:true});
+  redirect.searchParams.set("shopee","success");redirect.searchParams.set("shopId",String(shopId));return Response.redirect(redirect.toString(),302);
+ }catch(e){redirect.searchParams.set("shopee","error");redirect.searchParams.set("message",e.message);return Response.redirect(redirect.toString(),302);}
+}
+async function handleShopeeCoreWrites(request,env,db,headers,url) {
+ const auth=await requireAdmin(request,env,db.collection("users"));if(auth.error)return auth.error;
+ const path=pathname(url),q=url.searchParams,body=await request.json().catch(()=>({}));
+ if(path==="/api/shopee/auth"&&request.method==="POST")return json({success:true,authUrl:await workerShopeePublicUrl(env,"/api/v2/shop/auth_partner")},200,headers);
+ if(path==="/api/shopee/refresh-token"&&request.method==="POST"){
+  const shopId=String(body.shopId||"").trim();if(!shopId)return json({success:false,message:"Vui lòng cung cấp shopId."},400,headers);
+  const shop=await workerShopeeRefresh(env,db,shopId);return json({success:true,message:"Làm mới token thành công.",data:{shopId:shop.shopId,status:shop.status,accessTokenExpiresAt:shop.accessTokenExpiresAt}},200,headers);
+ }
+ const disconnect=path.match(/^\/api\/shopee\/shops\/([^/]+)$/);
+ if(disconnect&&request.method==="DELETE"){const shopId=decodeURIComponent(disconnect[1]);const r=await db.collection("shopeeshops").deleteOne({shopId});return r.deletedCount?json({success:true,message:"Đã ngắt kết nối shop Shopee."},200,headers):json({success:false,message:"Không tìm thấy shop Shopee."},404,headers);}
+ if(path==="/api/shopee/orders/sync"&&request.method==="POST"){
+  const shopId=String(body.shopId||"").trim(),from=Number(body.timeFrom),to=Number(body.timeTo);if(!shopId||!Number.isFinite(from)||!Number.isFinite(to)||from<=0||to<from)return json({success:false,message:"Vui lòng cung cấp shopId và khoảng thời gian hợp lệ."},400,headers);
+  let shop=await db.collection("shopeeshops").findOne({shopId});if(!shop)return json({success:false,message:"Không tìm thấy shop Shopee."},404,headers);
+  if(!shop.accessTokenExpiresAt||new Date(shop.accessTokenExpiresAt).getTime()<Date.now()+60000)shop=await workerShopeeRefresh(env,db,shopId);
+  const p="/api/v2/order/get_order_list",pageSize=Math.min(100,Math.max(1,Number(body.pageSize)||50)),params={time_range_field:String(body.timeRangeField||"create_time"),time_from:from,time_to:to,page_size:pageSize,cursor:String(body.cursor||""),order_status:body.orderStatus||undefined};
+  const result=await workerShopeeShopCall(env,shop,p,"GET",params);return json({success:true,data:result},200,headers);
+ }
+ if(path==="/api/shopee/orders/:detail"||/^\/api\/shopee\/orders\/[^/]+$/.test(path)&&request.method==="GET"){
+  const m=path.match(/^\/api\/shopee\/orders\/([^/]+)$/);if(!m)return json({success:false,message:"Đường dẫn không hợp lệ"},400,headers);
+  const shopId=String(q.get("shopId")||"").trim();if(!shopId)return json({success:false,message:"Thiếu shopId"},400,headers);
+  let shop=await db.collection("shopeeshops").findOne({shopId});if(!shop)return json({success:false,message:"Không tìm thấy shop."},404,headers);
+  if(!shop.accessTokenExpiresAt||new Date(shop.accessTokenExpiresAt).getTime()<Date.now()+60000)shop=await workerShopeeRefresh(env,db,shopId);
+  const data=await workerShopeeShopCall(env,shop,"/api/v2/order/get_order_detail","GET",{order_sn_list:decodeURIComponent(m[1]),response_optional_fields:"buyer_user_id,buyer_username,recipient_address,item_list,pay_time,shipping_carrier,package_list,invoice_data"});
+  return json({success:true,data},200,headers);
+ }
+ if(path==="/api/shopee/management/sku-mappings"&&request.method==="POST"){
+  const shopId=String(body.shopId||""),itemId=String(body.itemId||""),modelId=String(body.modelId||"0"),productId=String(body.productId||""),variantCode=String(body.variantCode||"");
+  if(!shopId||!itemId||!productId||!variantCode||!ObjectId.isValid(productId))return json({success:false,message:"Thiếu shopId/itemId/productId/variantCode hợp lệ."},400,headers);
+  const product=await db.collection("products").findOne({_id:new ObjectId(productId)});if(!product)return json({success:false,message:"Không tìm thấy sản phẩm nội bộ."},404,headers);
+  const variant=(product.variants||[]).find(v=>String(v.variantCode||v.code||v.sku||"").toUpperCase()===variantCode.toUpperCase());if(!variant)return json({success:false,message:"Không tìm thấy biến thể theo variantCode."},400,headers);
+  const filter={shopId,itemId,modelId},now=new Date(),doc={...body,...filter,productId:new ObjectId(productId),variantCode:String(variant.variantCode||variant.code||variant.sku),variantName:String(variant.name||variant.variantName||variant.title||""),quantityMultiplier:Math.max(1,Number(body.quantityMultiplier)||1),isActive:body.isActive!==false,allowStockDeduction:Boolean(body.allowStockDeduction),updatedAt:now};
+  const r=await db.collection("shopeeskumappings").findOneAndUpdate(filter,{$set:doc,$setOnInsert:{createdAt:now}},{upsert:true,returnDocument:"after"});return json({success:true,data:r},200,headers);
+ }
+ const mappingId=path.match(/^\/api\/shopee\/management\/sku-mappings\/([^/]+)$/);
+ if(mappingId&&["PUT","PATCH","DELETE"].includes(request.method)){
+  if(!ObjectId.isValid(mappingId[1]))return json({success:false,message:"ID ánh xạ không hợp lệ."},400,headers);
+  const id=new ObjectId(mappingId[1]),col=db.collection("shopeeskumappings");
+  if(request.method==="DELETE"){const r=await col.deleteOne({_id:id});return r.deletedCount?json({success:true},200,headers):json({success:false,message:"Không tìm thấy mapping."},404,headers);}
+  const set={updatedAt:new Date()};for(const k of ["itemSku","variationSku","itemName","modelName","productId","variantCode","variantName","quantityMultiplier","note","isActive","allowStockDeduction"])if(body[k]!==undefined)set[k]=body[k];
+  if(set.productId){if(!ObjectId.isValid(String(set.productId)))return json({success:false,message:"productId không hợp lệ."},400,headers);set.productId=new ObjectId(String(set.productId));}
+  const r=await col.findOneAndUpdate({_id:id},{$set:set},{returnDocument:"after"});return r?json({success:true,data:r},200,headers):json({success:false,message:"Không tìm thấy mapping."},404,headers);
+ }
+ return json({success:false,error:"API_NOT_MIGRATED",path},501,headers);
+}
+
 async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
   if (cronExpression !== "17 20 * * *") {
     console.warn("[Worker Cron] No handler registered for cron:", cronExpression);
