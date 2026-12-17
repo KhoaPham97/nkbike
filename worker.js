@@ -4005,32 +4005,34 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
         await runWorkerCronTask(db, "shopee_stock_sync", "shopee-stock-sync:" + minuteKey, scheduledTime, () => runWorkerShopeeStockSync(env, db, scheduledTime));
       }
 
-      // Check auto-stock every minute, but execute only after its configured interval.
-      await runWorkerCronTask(db, "shopee_auto_stock", "shopee-auto-stock:" + minuteKey, scheduledTime, async () => {
-        const settings = await db.collection("shopeeautostocksettings").findOne({ _id: "SHOPEE_AUTO_STOCK" });
-        const intervalMinutes = Math.max(1, Number(settings?.intervalMinutes) || 5);
-        const lastRunAt = settings?.lastRunAt ? new Date(settings.lastRunAt).getTime() : 0;
-        if (settings?.enabled !== true) return { success: true, skipped: true, reason: "auto_stock_disabled" };
-        if (Date.now() - lastRunAt < intervalMinutes * 60000) return { success: true, skipped: true, reason: "auto_stock_interval_not_reached", intervalMinutes };
-        const req = new Request("https://worker.internal/api/shopee/auto-stock/run", { method: "POST", headers: { "content-type": "application/json", "x-worker-internal-cron": env.JWT_SECRET || "" }, body: "{}" });
-        const response = await handleShopeeCoreWrites(req, env, db, corsHeaders(req), new URL(req.url), client);
-        const result = await response.json().catch(() => ({ success: false, message: "Auto-stock API returned invalid JSON" }));
-        if (!response.ok && result.success !== false) return { ...result, success: false, error: "HTTP " + response.status };
-        return result;
-      });
+      // Read auto-stock settings first. Do not create noisy "skipped" history rows
+      // while disabled or while the configured interval has not elapsed.
+      const autoStockSettings = await db.collection("shopeeautostocksettings").findOne({ _id: "SHOPEE_AUTO_STOCK" });
+      const autoStockIntervalMinutes = Math.max(1, Number(autoStockSettings?.intervalMinutes) || 5);
+      const autoStockLastRunAt = autoStockSettings?.lastRunAt ? new Date(autoStockSettings.lastRunAt).getTime() : 0;
+      if (autoStockSettings?.enabled === true && scheduledTime - autoStockLastRunAt >= autoStockIntervalMinutes * 60000) {
+        await runWorkerCronTask(db, "shopee_auto_stock", "shopee-auto-stock:" + minuteKey, scheduledTime, async () => {
+          const req = new Request("https://worker.internal/api/shopee/auto-stock/run", { method: "POST", headers: { "content-type": "application/json", "x-worker-internal-cron": env.JWT_SECRET || "" }, body: "{}" });
+          const response = await handleShopeeCoreWrites(req, env, db, corsHeaders(req), new URL(req.url), client);
+          const result = await response.json().catch(() => ({ success: false, message: "Auto-stock API returned invalid JSON" }));
+          if (!response.ok && result.success !== false) return { ...result, success: false, error: "HTTP " + response.status };
+          return result;
+        });
+      }
 
-      // Auto-review is also checked every minute; its own setting controls execution frequency.
-      await runWorkerCronTask(db, "shopee_auto_review", "shopee-auto-review:" + minuteKey, scheduledTime, async () => {
-        const settings = await db.collection("shopeeautoreviewsettings").findOne({ _id: "global" });
-        const intervalMs = Math.max(1, Number(settings?.intervalMinutes) || 15) * 60000;
-        const lastRunAt = settings?.lastRunAt ? new Date(settings.lastRunAt).getTime() : 0;
-        if (settings?.enabled !== true || Date.now() - lastRunAt < intervalMs) return { success: true, skipped: true, reason: "auto_review_disabled_or_interval_not_reached" };
-        const req = new Request("https://worker.internal/api/shopee/reviews/auto-reply/run", { method: "POST", headers: { "content-type": "application/json", "x-worker-internal-cron": env.JWT_SECRET || "" }, body: "{}" });
-        const response = await handleShopeeCoreWrites(req, env, db, corsHeaders(req), new URL(req.url), client);
-        const result = await response.json().catch(() => ({ success: false, message: "Auto-review API returned invalid JSON" }));
-        if (!response.ok && result.success !== false) return { ...result, success: false, error: "HTTP " + response.status };
-        return result;
-      });
+      // Auto-review only writes a run record when enabled and due.
+      const autoReviewSettings = await db.collection("shopeeautoreviewsettings").findOne({ _id: "global" });
+      const autoReviewIntervalMs = Math.max(1, Number(autoReviewSettings?.intervalMinutes) || 15) * 60000;
+      const autoReviewLastRunAt = autoReviewSettings?.lastRunAt ? new Date(autoReviewSettings.lastRunAt).getTime() : 0;
+      if (autoReviewSettings?.enabled === true && scheduledTime - autoReviewLastRunAt >= autoReviewIntervalMs) {
+        await runWorkerCronTask(db, "shopee_auto_review", "shopee-auto-review:" + minuteKey, scheduledTime, async () => {
+          const req = new Request("https://worker.internal/api/shopee/reviews/auto-reply/run", { method: "POST", headers: { "content-type": "application/json", "x-worker-internal-cron": env.JWT_SECRET || "" }, body: "{}" });
+          const response = await handleShopeeCoreWrites(req, env, db, corsHeaders(req), new URL(req.url), client);
+          const result = await response.json().catch(() => ({ success: false, message: "Auto-review API returned invalid JSON" }));
+          if (!response.ok && result.success !== false) return { ...result, success: false, error: "HTTP " + response.status };
+          return result;
+        });
+      }
 
       if (minute % 2 === 0) {
         await runWorkerCronTask(db, "shopee_document_poll", "shopee-document-poll:" + minuteKey, scheduledTime, () => runWorkerShopeeDocumentPoll(env, db, scheduledTime));
