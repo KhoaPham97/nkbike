@@ -3947,11 +3947,17 @@ async function ensureWorkerCronRun(db, job, id, scheduledTime, result) {
 async function runWorkerCronTask(db, job, runId, scheduledTime, task) {
   const runs = db.collection("worker_cron_runs");
   const startedAt = new Date();
-  await runs.updateOne(
-    { _id: runId },
-    { $set: { job, status: "running", startedAt, scheduledTime: new Date(scheduledTime), error: null, errorMessage: null }, $setOnInsert: { createdAt: startedAt } },
-    { upsert: true },
-  );
+  // Atomically claim this scheduled minute. A deterministic _id plus insertOne
+  // prevents overlapping Cloudflare invocations from executing the same task twice.
+  try {
+    await runs.insertOne({ _id: runId, job, status: "running", startedAt, scheduledTime: new Date(scheduledTime), error: null, errorMessage: null, createdAt: startedAt });
+  } catch (error) {
+    if (error?.code === 11000 || error?.codeName === "DuplicateKey") {
+      console.log("[Worker Cron] " + job + " skipped: already claimed", runId);
+      return { success: true, skipped: true, reason: "already_claimed" };
+    }
+    throw error;
+  }
   try {
     const result = await task();
     const errors = [];
