@@ -3171,11 +3171,11 @@ async function workerShopeeRefresh(env,db,shopId) {
   url.searchParams.set("partner_id",cfg.partnerId);
   url.searchParams.set("timestamp",String(ts));
   url.searchParams.set("sign",sign);
-  const response=await fetch(url.toString(),{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({shop_id:Number(shop.shopId),refresh_token:shop.refreshToken}),signal:AbortSignal.timeout(30000)});
+  const response=await fetch(url.toString(),{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({partner_id:Number(cfg.partnerId),shop_id:Number(shop.shopId),refresh_token:shop.refreshToken}),signal:AbortSignal.timeout(30000)});
   const data=await response.json().catch(()=>({}));
   if(!response.ok||data.error||data.access_token===undefined){
     const requestId=String(data.request_id||data.requestId||"");
-    throw new Error(String(data.message||data.msg||data.error||"Shopee refresh token failed")+" [endpoint="+path+"; method=POST; HTTP="+response.status+"; request_id="+(requestId||"n/a")+"]");
+    throw new Error(String(data.message||data.msg||data.error||"Shopee refresh token failed")+" [endpoint="+path+"; method=POST; HTTP="+response.status+"; request_id="+(requestId||"n/a")+"; query_keys="+[...url.searchParams.keys()].join(",")+"]");
   }
   const update={accessToken:data.access_token,refreshToken:data.refresh_token||shop.refreshToken,accessTokenExpiresAt:new Date(Date.now()+Number(data.expire_in||14400)*1000),lastRefreshedAt:new Date(),status:"connected",updatedAt:new Date()};
   await db.collection("shopeeshops").updateOne({shopId:String(shopId)},{$set:update});return {...shop,...update};
