@@ -928,8 +928,11 @@ async function handleInventoryRead(request, env, db, headers, url) {
     if (url.searchParams.get("onlyRemaining") === "true") filter.remainingQty = { $gt: 0 };
     if (rx) filter.$or = ["batchCode","productTitle","productCode","variantCode","variantName","note"].map(key => ({ [key]: rx }));
     const batches = db.collection("inventorybatches");
+    const batchSort = url.searchParams.get("sort") === "oldest"
+      ? { importDate: 1, createdAt: 1, _id: 1 }
+      : { importDate: -1, createdAt: -1, _id: -1 };
     const [rows,total,summary] = await Promise.all([
-      batches.find(filter).sort({ importDate:-1, createdAt:-1, _id:-1 }).skip((page-1)*limit).limit(limit).toArray(),
+      batches.find(filter).sort(batchSort).skip((page-1)*limit).limit(limit).toArray(),
       batches.countDocuments(filter),
       batches.aggregate([{ $match: filter },{ $group: { _id:null,batchCount:{ $sum:1 },remainingQty:{ $sum:"$remainingQty" },inventoryValue:{ $sum:{ $multiply:["$remainingQty","$unitCost"] } } } }]).toArray()
     ]);
