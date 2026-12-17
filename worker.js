@@ -4101,9 +4101,15 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
           await runWorkerCronTask(db, "shopee_monthly_documents", "shopee-monthly-documents:" + minuteKey, scheduledTime, () => runWorkerShopeeMonthlyDocuments(env, db, scheduledTime));
         }
       }
-      await runWorkerCronTask(db, "shopee_review_sync", "shopee-review-sync:" + minuteKey, scheduledTime, () => runWorkerShopeeReviewSync(env, db, scheduledTime));
-      await runWorkerCronTask(db, "low_stock_alert", "low-stock-alert:" + minuteKey, scheduledTime, () => runWorkerLowStockAlert(env, db, scheduledTime));
-      await runWorkerCronTask(db, "inventory_reservation_reconciliation", "inventory-reservation:" + minuteKey, scheduledTime, () => reconcileWorkerInventoryReservations(db));
+      if (minute === 0) {
+        await runWorkerCronTask(db, "shopee_review_sync", "shopee-review-sync:" + minuteKey, scheduledTime, () => runWorkerShopeeReviewSync(env, db, scheduledTime));
+      }
+      if (minute === 0 && hour === 0) {
+        await runWorkerCronTask(db, "low_stock_alert", "low-stock-alert:" + minuteKey, scheduledTime, () => runWorkerLowStockAlert(env, db, scheduledTime));
+      }
+      if (minute === 0 && hour === 1) {
+        await runWorkerCronTask(db, "inventory_reservation_reconciliation", "inventory-reservation:" + minuteKey, scheduledTime, () => reconcileWorkerInventoryReservations(db));
+      }
       return;
     }
     console.warn("[Worker Cron] No handler registered for cron:", cronExpression);
@@ -4246,11 +4252,11 @@ export default {
           { id: "shopee_auto_stock", name: "Tự động xử lý đơn và tồn kho", cron: `Mỗi ${Math.max(5, Number(autoStockSettings?.intervalMinutes) || 5)} phút`, timezone: "UTC", enabled: autoStockSettings?.enabled === true, intervalMinutes: Math.max(5, Number(autoStockSettings?.intervalMinutes) || 5) },
           { id: "shopee_stock_sync", name: "Đồng bộ tồn kho lên Shopee", cron: `Mỗi ${Math.max(5, Number(stockSyncSettings?.intervalMinutes) || 5)} phút`, timezone: "UTC", enabled: stockSyncSettings?.enabled === true, intervalMinutes: Math.max(5, Number(stockSyncSettings?.intervalMinutes) || 5) },
           { id: "shopee_auto_review", name: "Tự động trả lời đánh giá", cron: `Mỗi ${Math.max(5, Number(autoReviewSettings?.intervalMinutes) || 5)} phút`, timezone: "UTC", enabled: autoReviewSettings?.enabled === true, intervalMinutes: Math.max(5, Number(autoReviewSettings?.intervalMinutes) || 5) },
-          { id: "shopee_review_sync", name: "Đồng bộ đánh giá (6 giờ/lần)", cron: "*/5 * * * * · mỗi 5 phút", timezone: "UTC" },
+          { id: "shopee_review_sync", name: "Đồng bộ đánh giá", cron: "0 * * * * · mỗi giờ", timezone: "UTC" },
           { id: "shopee_document_poll", name: "Kiểm tra chứng từ", cron: "*/5 * * * * · mỗi 5 phút", timezone: "UTC" },
           { id: "shopee_monthly_documents", name: "Tạo chứng từ tháng trước (08:01 ngày 2 Việt Nam)", cron: "*/5 * * * * · lịch tháng vẫn giữ điều kiện ngày 2 lúc 08:00 Việt Nam", timezone: "UTC" },
-          { id: "low_stock_alert", name: "Cảnh báo tồn kho Zalo", cron: "*/5 * * * * · mỗi 5 phút", timezone: "UTC" },
-          { id: "inventory_reservation_reconciliation", name: "Đối soát giữ hàng", cron: "0 1 * * *", timezone: "UTC" }
+          { id: "low_stock_alert", name: "Cảnh báo tồn kho Zalo", cron: "0 0 * * * · 07:00 Việt Nam", timezone: "UTC" },
+          { id: "inventory_reservation_reconciliation", name: "Đối soát giữ hàng", cron: "0 1 * * * · 08:00 Việt Nam", timezone: "UTC" }
         ];
         const latest = new Map();
         for (const run of runs) if (!latest.has(run.job)) latest.set(run.job, run);
