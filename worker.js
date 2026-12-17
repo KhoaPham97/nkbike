@@ -3110,21 +3110,16 @@ async function handleUserMutations(request,env,db,headers,url) {
 }
 
 
-async function workerShopeeFetch(env, targetUrl, init = {}) {
- const proxyUrl=String(env.SHOPEE_EGRESS_PROXY_URL||"").trim();
- if(!proxyUrl) throw new Error("Thiếu SHOPEE_EGRESS_PROXY_URL trên Worker đang thực thi; đã chặn gọi Shopee trực tiếp để tránh lỗi IP whitelist.");
- const proxyToken=String(env.SHOPEE_EGRESS_PROXY_TOKEN||"").trim();
- if(!proxyToken) throw new Error("Đã cấu hình SHOPEE_EGRESS_PROXY_URL nhưng thiếu SHOPEE_EGRESS_PROXY_TOKEN.");
- const target=new URL(String(targetUrl));
- if(target.protocol!=="https:"||target.hostname!=="partner.shopeemobile.com") throw new Error("Shopee egress proxy chỉ cho phép partner.shopeemobile.com qua HTTPS.");
- const headers=new Headers({
-  "Authorization":"Bearer "+proxyToken,
-  "X-Target-Url":target.toString(),
-  "X-Target-Method":String(init.method||"GET").toUpperCase(),
-  "Content-Type":String(new Headers(init.headers||{}).get("content-type")||"application/json"),
+async function workerShopeeFetch(_env, targetUrl, init = {}) {
+ const target = new URL(String(targetUrl));
+ if (target.protocol !== "https:" || target.hostname !== "partner.shopeemobile.com") {
+  throw new Error("Shopee API chỉ cho phép partner.shopeemobile.com qua HTTPS.");
+ }
+ // Call Shopee directly from this Worker; no external egress proxy is used.
+ return fetch(target.toString(), {
+  ...init,
+  signal: init.signal || AbortSignal.timeout(35000),
  });
- const body=init.body===undefined||init.body===null?undefined:init.body;
- return fetch(proxyUrl,{method:"POST",headers,body,signal:init.signal||AbortSignal.timeout(35000)});
 }
 
 async function workerShopeeSign(message,key) {
