@@ -4055,7 +4055,7 @@ export default {
 
 
 
-      if (path === "/api/inventory" || path.startsWith("/api/inventory/") || path === "/api/inventory-batch" || path.startsWith("/api/inventory-batch/") || path === "/api/inventory-history") {
+      if (path === "/api/inventory" || path.startsWith("/api/inventory/") || path === "/api/inventory-batch" || path.startsWith("/api/inventory-batch/") || path === "/api/inventory-history" || path.startsWith("/api/inventory-history/")) {
         if (request.method === "GET" || (request.method === "POST" && path === "/api/inventory/reservations/reconcile")) return await handleInventoryRead(request, env, db, headers, url);
         return await handleInventoryMutations(request, env, db, client, headers, url);
       }
