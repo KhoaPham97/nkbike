@@ -3212,7 +3212,7 @@ function workerExtractStatementRevenue(text, periodKey) {
   }
   return null;
 }
-async function handleShopeeCoreWrites(request,env,db,headers,url) {
+async function handleShopeeCoreWrites(request,env,db,headers,url,client) {
  const internalCron=Boolean(env.JWT_SECRET)&&request.headers.get("x-worker-internal-cron")===env.JWT_SECRET;const auth=internalCron?{user:null}:await requireAdmin(request,env,db.collection("users"));if(auth.error)return auth.error;
  const path=pathname(url),q=url.searchParams,body=await request.json().catch(()=>({}));
  if(path==="/api/shopee/auth"&&request.method==="POST")return json({success:true,authUrl:await workerShopeePublicUrl(env,"/api/v2/shop/auth_partner")},200,headers);
@@ -4007,7 +4007,7 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
         if (settings?.enabled !== true) return { success: true, skipped: true, reason: "auto_stock_disabled" };
         if (Date.now() - lastRunAt < intervalMinutes * 60000) return { success: true, skipped: true, reason: "auto_stock_interval_not_reached", intervalMinutes };
         const req = new Request("https://worker.internal/api/shopee/auto-stock/run", { method: "POST", headers: { "content-type": "application/json", "x-worker-internal-cron": env.JWT_SECRET || "" }, body: "{}" });
-        const response = await handleShopeeCoreWrites(req, env, db, corsHeaders(req), new URL(req.url));
+        const response = await handleShopeeCoreWrites(req, env, db, corsHeaders(req), new URL(req.url), client);
         const result = await response.json().catch(() => ({ success: false, message: "Auto-stock API returned invalid JSON" }));
         if (!response.ok && result.success !== false) return { ...result, success: false, error: "HTTP " + response.status };
         return result;
@@ -4020,7 +4020,7 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
         const lastRunAt = settings?.lastRunAt ? new Date(settings.lastRunAt).getTime() : 0;
         if (settings?.enabled !== true || Date.now() - lastRunAt < intervalMs) return { success: true, skipped: true, reason: "auto_review_disabled_or_interval_not_reached" };
         const req = new Request("https://worker.internal/api/shopee/reviews/auto-reply/run", { method: "POST", headers: { "content-type": "application/json", "x-worker-internal-cron": env.JWT_SECRET || "" }, body: "{}" });
-        const response = await handleShopeeCoreWrites(req, env, db, corsHeaders(req), new URL(req.url));
+        const response = await handleShopeeCoreWrites(req, env, db, corsHeaders(req), new URL(req.url), client);
         const result = await response.json().catch(() => ({ success: false, message: "Auto-review API returned invalid JSON" }));
         if (!response.ok && result.success !== false) return { ...result, success: false, error: "HTTP " + response.status };
         return result;
@@ -4172,7 +4172,7 @@ export default {
       if (path === "/api/shopee/chat/review-tasks" || /^\/api\/shopee\/chat\/review-tasks\/[^/]+$/.test(path)) return await handleShopeeReturns(request,env,db,headers,url,client);
       if (path.startsWith("/api/shopee/inventory/")) return await handleShopeeInventory(request,env,db,headers,url,client);
       if (path.startsWith("/api/shopee/chat/")) return await handleShopeeChat(request,env,db,headers,url);
-      if (["/api/shopee/reviews","/api/shopee/reviews/all","/api/shopee/reviews/auto-reply/history"].includes(path) && request.method === "GET") return await handleShopeeCoreWrites(request,env,db,headers,url);
+      if (["/api/shopee/reviews","/api/shopee/reviews/all","/api/shopee/reviews/auto-reply/history"].includes(path) && request.method === "GET") return await handleShopeeCoreWrites(request,env,db,headers,url,client);
       if (path.startsWith("/api/shopee/returns/") || path === "/api/shopee/returns") return await handleShopeeReturns(request,env,db,headers,url,client);
       if ((path.startsWith("/api/shopee/management/") && !path.startsWith("/api/shopee/management/products")) || path.startsWith("/api/shopee/reviews/") || path.startsWith("/api/shopee/sync-runs/") || (path === "/api/shopee/shops" && request.method === "GET")) {
         if (request.method === "GET") return await handleShopeeReadManagement(request, env, db, headers, url);
@@ -4182,7 +4182,7 @@ export default {
       if (/^\/api\/shopee\/orders\/[^/]+\/returns\/receive$/.test(path) && request.method === "POST") return await handleShopeeOrderReturnReceive(request,env,db,headers,url,client);
       if (path.startsWith("/api/shopee/") && ["POST","PUT","PATCH","DELETE","GET"].includes(request.method)) {
         if (path === "/api/shopee/orders" && request.method === "GET") return await handleShopeeOrderReads(request,env,db,headers,url);
-        if (path.startsWith("/api/shopee/management/products") || path.startsWith("/api/shopee/stock-sync/") || path.startsWith("/api/shopee/rawdata-backfill/") || path.startsWith("/api/shopee/revenue/") || path.startsWith("/api/shopee/documents") || ["POST","PUT","PATCH","DELETE"].includes(request.method) || path==="/api/shopee/orders/sync" || path==="/api/shopee/sync-runs/run" || /^\/api\/shopee\/orders\/[^/]+$/.test(path)) return await handleShopeeCoreWrites(request,env,db,headers,url);
+        if (path.startsWith("/api/shopee/management/products") || path.startsWith("/api/shopee/stock-sync/") || path.startsWith("/api/shopee/rawdata-backfill/") || path.startsWith("/api/shopee/revenue/") || path.startsWith("/api/shopee/documents") || ["POST","PUT","PATCH","DELETE"].includes(request.method) || path==="/api/shopee/orders/sync" || path==="/api/shopee/sync-runs/run" || /^\/api\/shopee\/orders\/[^/]+$/.test(path)) return await handleShopeeCoreWrites(request,env,db,headers,url,client);
       }
 
       if (path === "/api/orders" || path.startsWith("/api/orders/")) {
