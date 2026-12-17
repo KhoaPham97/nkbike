@@ -4056,6 +4056,13 @@ async function runWorkerCronTask(db, job, runId, scheduledTime, task) {
   }
 }
 
+async function workerCronIntervalDue(db, jobId, scheduledTime, fallbackMinutes) {
+  const setting = await db.collection("worker_cron_settings").findOne({ _id: jobId });
+  const intervalMinutes = Math.max(5, Number(setting?.intervalMinutes) || fallbackMinutes);
+  const latest = await db.collection("worker_cron_runs").find({ job: jobId, status: { $in: ["success", "partial", "failed", "blocked"] } }).sort({ finishedAt: -1, scheduledTime: -1 }).limit(1).next();
+  const lastRunAt = latest?.finishedAt || latest?.scheduledTime || null;
+  return { due: !lastRunAt || scheduledTime - new Date(lastRunAt).getTime() >= intervalMinutes * 60000, intervalMinutes };
+}
 async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
   if (!env.MONGODB_URI) throw new Error("Missing MONGODB_URI for scheduled Worker");
   const client = new MongoClient(env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
@@ -4066,7 +4073,8 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
     const minute = time.getUTCMinutes(), hour = time.getUTCHours();
     const minuteKey = time.toISOString().slice(0, 16);
     if (cronExpression === "*/5 * * * *") {
-      await runWorkerCronTask(db, "shopee_order_sync", "shopee-order-sync:" + minuteKey, scheduledTime, () => runWorkerShopeeOrderSync(env, db, scheduledTime));
+      const orderSyncDue = await workerCronIntervalDue(db, "shopee_order_sync", scheduledTime, 5);
+      if (orderSyncDue.due) await runWorkerCronTask(db, "shopee_order_sync", "shopee-order-sync:" + minuteKey, scheduledTime, () => runWorkerShopeeOrderSync(env, db, scheduledTime));
       const stockSyncSettings = await db.collection("shopeestocksyncsettings").findOne({ _id: "global" });
       const stockSyncIntervalMinutes = Math.max(5, Number(stockSyncSettings?.intervalMinutes) || 5);
       const stockSyncLastRunAt = stockSyncSettings?.lastRunAt ? new Date(stockSyncSettings.lastRunAt).getTime() : 0;
@@ -4103,7 +4111,8 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
         });
       }
 
-      await runWorkerCronTask(db, "shopee_document_poll", "shopee-document-poll:" + minuteKey, scheduledTime, () => runWorkerShopeeDocumentPoll(env, db, scheduledTime));
+      const documentPollDue = await workerCronIntervalDue(db, "shopee_document_poll", scheduledTime, 5);
+      if (documentPollDue.due) await runWorkerCronTask(db, "shopee_document_poll", "shopee-document-poll:" + minuteKey, scheduledTime, () => runWorkerShopeeDocumentPoll(env, db, scheduledTime));
       if (minute === 0 && hour === 1) {
         const vietnamTime = new Date(time.getTime() + 7 * 60 * 60 * 1000);
         if (vietnamTime.getUTCDate() === 2) {
@@ -4112,15 +4121,12 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
           await runWorkerCronTask(db, "shopee_monthly_documents", "shopee-monthly-documents:" + minuteKey, scheduledTime, () => runWorkerShopeeMonthlyDocuments(env, db, scheduledTime));
         }
       }
-      if (minute === 0) {
-        await runWorkerCronTask(db, "shopee_review_sync", "shopee-review-sync:" + minuteKey, scheduledTime, () => runWorkerShopeeReviewSync(env, db, scheduledTime));
-      }
-      if (minute === 0 && hour === 0) {
-        await runWorkerCronTask(db, "low_stock_alert", "low-stock-alert:" + minuteKey, scheduledTime, () => runWorkerLowStockAlert(env, db, scheduledTime));
-      }
-      if (minute === 0 && hour === 1) {
-        await runWorkerCronTask(db, "inventory_reservation_reconciliation", "inventory-reservation:" + minuteKey, scheduledTime, () => reconcileWorkerInventoryReservations(db));
-      }
+      const reviewSyncDue = await workerCronIntervalDue(db, "shopee_review_sync", scheduledTime, 60);
+      if (reviewSyncDue.due) await runWorkerCronTask(db, "shopee_review_sync", "shopee-review-sync:" + minuteKey, scheduledTime, () => runWorkerShopeeReviewSync(env, db, scheduledTime));
+      const lowStockDue = await workerCronIntervalDue(db, "low_stock_alert", scheduledTime, 1440);
+      if (lowStockDue.due) await runWorkerCronTask(db, "low_stock_alert", "low-stock-alert:" + minuteKey, scheduledTime, () => runWorkerLowStockAlert(env, db, scheduledTime));
+      const reservationDue = await workerCronIntervalDue(db, "inventory_reservation_reconciliation", scheduledTime, 1440);
+      if (reservationDue.due) await runWorkerCronTask(db, "inventory_reservation_reconciliation", "inventory-reservation:" + minuteKey, scheduledTime, () => reconcileWorkerInventoryReservations(db));
       return;
     }
     console.warn("[Worker Cron] No handler registered for cron:", cronExpression);
@@ -4248,26 +4254,41 @@ export default {
       if (path.startsWith("/api/shopee/stock/") || path.startsWith("/api/shopee/auto-stock/") || path === "/api/shopee/rawdata-backfill/status" || /^\/api\/shopee\/orders\/[^/]+\/stock$/.test(path) || /^\/api\/shopee\/orders\/[^/]+\/stock\/history$/.test(path)) {
         if (request.method === "GET") return await handleShopeeStockRead(request, env, db, headers, url);
       }
+      if (path === "/api/shopee/cron/settings" && request.method === "PUT") {
+        const admin = await requireAdmin(request, env, db.collection("users"));
+        if (admin.error) return admin.error;
+        const jobId = String(body.jobId || "").trim();
+        const allowed = new Set(["shopee_order_sync","shopee_auto_stock","shopee_stock_sync","shopee_auto_review","shopee_review_sync","shopee_document_poll","shopee_monthly_documents","low_stock_alert","inventory_reservation_reconciliation"]);
+        const intervalMinutes = Number(body.intervalMinutes);
+        if (!allowed.has(jobId)) return json({ success:false, message:"Cron không hợp lệ hoặc không cho phép chỉnh chu kỳ." },400,headers);
+        if (!Number.isInteger(intervalMinutes) || ![5,10,15,30,60,1440,43200].includes(intervalMinutes)) return json({ success:false, message:"Chu kỳ không hợp lệ." },400,headers);
+        const saved = { _id:jobId, jobId, intervalMinutes, updatedAt:new Date(), updatedBy:admin.user?._id || admin.user?.id || null };
+        await db.collection("worker_cron_settings").updateOne({ _id:jobId }, { $set:saved }, { upsert:true });
+        return json({ success:true, data:saved },200,headers);
+      }
       if (path === "/api/shopee/cron/status" && request.method === "GET") {
         const admin = await requireAdmin(request, env, db.collection("users"));
         if (admin.error) return admin.error;
-        const [runs, autoStockSettings, stockSyncSettings, autoReviewSettings] = await Promise.all([
+        const [runs, autoStockSettings, stockSyncSettings, autoReviewSettings, cronSettings] = await Promise.all([
           db.collection("worker_cron_runs").find({ job: { $in: ["cron_dispatcher", "shopee_order_sync", "shopee_auto_stock", "shopee_stock_sync", "shopee_auto_review", "shopee_review_sync", "shopee_document_poll", "shopee_monthly_documents", "low_stock_alert", "inventory_reservation_reconciliation"] } }).sort({ scheduledTime: -1 }).limit(100).toArray(),
           db.collection("shopeeautostocksettings").findOne({ _id: "SHOPEE_AUTO_STOCK" }),
           db.collection("shopeestocksyncsettings").findOne({ _id: "global" }),
-          db.collection("shopeeautoreviewsettings").findOne({ _id: "global" })
+          db.collection("shopeeautoreviewsettings").findOne({ _id: "global" }),
+          db.collection("worker_cron_settings").find({}).toArray()
         ]);
+        const configuredIntervals = Object.fromEntries(cronSettings.map(item => [item._id, Number(item.intervalMinutes)]));
+        const intervalDefaults = { shopee_order_sync:5, shopee_auto_stock:Math.max(5,Number(autoStockSettings?.intervalMinutes)||5), shopee_stock_sync:Math.max(5,Number(stockSyncSettings?.intervalMinutes)||5), shopee_auto_review:Math.max(5,Number(autoReviewSettings?.intervalMinutes)||5), shopee_review_sync:60, shopee_document_poll:5, shopee_monthly_documents:43200, low_stock_alert:1440, inventory_reservation_reconciliation:1440 };
         const jobs = [
           { id: "cron_dispatcher", name: "Bộ điều phối Cron", cron: "Theo lịch Worker", timezone: "UTC" },
-          { id: "shopee_order_sync", name: "Đồng bộ đơn Shopee", cron: "* * * * * · thực thi mỗi 5 phút", timezone: "UTC" },
-          { id: "shopee_auto_stock", name: "Tự động xử lý đơn và tồn kho", cron: `Mỗi ${Math.max(5, Number(autoStockSettings?.intervalMinutes) || 5)} phút`, timezone: "UTC", enabled: autoStockSettings?.enabled === true, intervalMinutes: Math.max(5, Number(autoStockSettings?.intervalMinutes) || 5) },
-          { id: "shopee_stock_sync", name: "Đồng bộ tồn kho lên Shopee", cron: `Mỗi ${Math.max(5, Number(stockSyncSettings?.intervalMinutes) || 5)} phút`, timezone: "UTC", enabled: stockSyncSettings?.enabled === true, intervalMinutes: Math.max(5, Number(stockSyncSettings?.intervalMinutes) || 5) },
-          { id: "shopee_auto_review", name: "Tự động trả lời đánh giá", cron: `Mỗi ${Math.max(5, Number(autoReviewSettings?.intervalMinutes) || 5)} phút`, timezone: "UTC", enabled: autoReviewSettings?.enabled === true, intervalMinutes: Math.max(5, Number(autoReviewSettings?.intervalMinutes) || 5) },
-          { id: "shopee_review_sync", name: "Đồng bộ đánh giá", cron: "0 * * * * · mỗi giờ", timezone: "UTC" },
-          { id: "shopee_document_poll", name: "Kiểm tra chứng từ", cron: "*/5 * * * * · mỗi 5 phút", timezone: "UTC" },
-          { id: "shopee_monthly_documents", name: "Tạo chứng từ tháng trước (08:01 ngày 2 Việt Nam)", cron: "*/5 * * * * · lịch tháng vẫn giữ điều kiện ngày 2 lúc 08:00 Việt Nam", timezone: "UTC" },
-          { id: "low_stock_alert", name: "Cảnh báo tồn kho Zalo", cron: "0 0 * * * · 07:00 Việt Nam", timezone: "UTC" },
-          { id: "inventory_reservation_reconciliation", name: "Đối soát giữ hàng", cron: "0 1 * * * · 08:00 Việt Nam", timezone: "UTC" }
+          { id: "shopee_order_sync", name: "Đồng bộ đơn Shopee", cron: "Worker kiểm tra mỗi phút", timezone: "UTC", intervalMinutes: configuredIntervals.shopee_order_sync || intervalDefaults.shopee_order_sync },
+          { id: "shopee_auto_stock", name: "Tự động xử lý đơn và tồn kho", cron: `Mỗi ${intervalDefaults.shopee_auto_stock} phút`, timezone: "UTC", enabled: autoStockSettings?.enabled === true, intervalMinutes: intervalDefaults.shopee_auto_stock },
+          { id: "shopee_stock_sync", name: "Đồng bộ tồn kho lên Shopee", cron: `Mỗi ${intervalDefaults.shopee_stock_sync} phút`, timezone: "UTC", enabled: stockSyncSettings?.enabled === true, intervalMinutes: intervalDefaults.shopee_stock_sync },
+          { id: "shopee_auto_review", name: "Tự động trả lời đánh giá", cron: `Mỗi ${intervalDefaults.shopee_auto_review} phút`, timezone: "UTC", enabled: autoReviewSettings?.enabled === true, intervalMinutes: intervalDefaults.shopee_auto_review },
+          { id: "shopee_review_sync", name: "Đồng bộ đánh giá", cron: "Worker kiểm tra mỗi phút", timezone: "UTC", intervalMinutes: configuredIntervals.shopee_review_sync || intervalDefaults.shopee_review_sync },
+          { id: "shopee_document_poll", name: "Kiểm tra chứng từ", cron: "Worker kiểm tra mỗi phút", timezone: "UTC", intervalMinutes: configuredIntervals.shopee_document_poll || intervalDefaults.shopee_document_poll },
+          { id: "shopee_monthly_documents", name: "Tạo chứng từ tháng trước (08:01 ngày 2 Việt Nam)", cron: "Lịch tháng · ngày 2", timezone: "UTC", intervalMinutes: configuredIntervals.shopee_monthly_documents || intervalDefaults.shopee_monthly_documents },
+          { id: "low_stock_alert", name: "Cảnh báo tồn kho Zalo", cron: "Worker kiểm tra mỗi phút", timezone: "UTC", intervalMinutes: configuredIntervals.low_stock_alert || intervalDefaults.low_stock_alert },
+          { id: "inventory_reservation_reconciliation", name: "Đối soát giữ hàng", cron: "Worker kiểm tra mỗi phút", timezone: "UTC", intervalMinutes: configuredIntervals.inventory_reservation_reconciliation || intervalDefaults.inventory_reservation_reconciliation }
         ];
         const latest = new Map();
         for (const run of runs) if (!latest.has(run.job)) latest.set(run.job, run);
@@ -4279,7 +4300,7 @@ export default {
           if (Array.isArray(run?.result?.errors)) errorParts.push(...run.result.errors.map(item => typeof item === "string" ? item : (item.error || item.message || JSON.stringify(item))));
           if (run?.result?.delivery?.error) errorParts.push(String(run.result.delivery.error));
           if (Array.isArray(run?.result?.results)) for (const item of run.result.results) if (item?.status === "failed" || item?.error || item?.message) errorParts.push(item.error || item.message || JSON.stringify(item));
-          return { enabled: true, ...job, latest: run ? { ...run, errorMessage: [...new Set(errorParts)].join("\\n") || null } : null };
+          return { enabled: true, ...job, intervalMinutes: configuredIntervals[job.id] || job.intervalMinutes, latest: run ? { ...run, errorMessage: [...new Set(errorParts)].join("\\n") || null } : null };
         });
         const failedRuns = runs.filter(run => ["failed", "partial", "blocked"].includes(run.status));
         return json({ success: true, worker: "nkbike-api-staging", timezone: "UTC", vietnamTimezone: "Asia/Ho_Chi_Minh", jobs: enrichedJobs, summary: { total: jobs.length, failed: failedRuns.filter(run => run.status === "failed").length, partial: failedRuns.filter(run => run.status === "partial").length, blocked: failedRuns.filter(run => run.status === "blocked").length, running: runs.filter(run => run.status === "running").length }, recentRuns: runs.slice(0, 50).map(run => ({ ...run, errorMessage: run.errorMessage || run.error || null })), checkedAt: new Date() }, 200, headers);
