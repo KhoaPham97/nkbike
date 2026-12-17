@@ -2801,7 +2801,7 @@ export default {
       }
       if (path.startsWith("/api/shopee/") && ["POST","PUT","PATCH","DELETE","GET"].includes(request.method)) {
         if (path === "/api/shopee/orders" && request.method === "GET") return await handleShopeeOrderReads(request,env,db,headers,url);
-        if (["POST","PUT","PATCH","DELETE"].includes(request.method) || path==="/api/shopee/orders/sync" || /^\\/api\\/shopee\\/orders\\/[^/]+$/.test(path)) return await handleShopeeCoreWrites(request,env,db,headers,url);
+        if (path.startsWith("/api/shopee/management/products") || ["POST","PUT","PATCH","DELETE"].includes(request.method) || path==="/api/shopee/orders/sync" || path==="/api/shopee/sync-runs/run" || /^\\/api\\/shopee\\/orders\\/[^/]+$/.test(path)) return await handleShopeeCoreWrites(request,env,db,headers,url);
       }
 
       if (path === "/api/orders" || path.startsWith("/api/orders/")) {
