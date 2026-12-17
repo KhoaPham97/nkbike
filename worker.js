@@ -3136,17 +3136,29 @@ async function workerShopeeReplyComment(env,shop,commentList) {
    // while only partner/authentication fields belong in the query string.
   const res=await fetch(u.toString(),{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(payload),signal:AbortSignal.timeout(30000)});
   const data=await res.json().catch(()=>({}));
-  if(!res.ok||data.error)throw new Error(data.message||data.msg||data.error||"Shopee reply_comment failed (HTTP "+res.status+")");
+  if(!res.ok||data.error){
+    const requestId=String(data.request_id||data.requestId||"");
+    throw new Error(String(data.message||data.msg||data.error||"Shopee reply_comment failed")+" [endpoint="+path+"; method=POST; HTTP="+res.status+"; request_id="+(requestId||"n/a")+"]");
+  }
   return data;
 }
 async function workerShopeeShopCall(env,shop,path,method="GET",body={}) {
  const cfg=workerShopeeConfig(env),ts=Math.floor(Date.now()/1000),token=String(shop.accessToken||""),shopId=String(shop.shopId||"");
  if(!token||!shopId)throw new Error("Shop Shopee chưa có access token.");
  const sign=await workerShopeeSign(cfg.partnerId+path+ts+token+shopId,cfg.partnerKey);
- const u=new URL(cfg.baseUrl+path);for(const [k,v] of Object.entries({partner_id:cfg.partnerId,timestamp:ts,access_token:token,shop_id:shopId,sign}))u.searchParams.set(k,String(v));if(method==="GET")for(const [k,v] of Object.entries(body||{}))if(v!==undefined&&v!==null&&(v!==""||k==="cursor"))u.searchParams.set(k,Array.isArray(v)?v.join(","):String(v));
+ const u=new URL(cfg.baseUrl+path);
+ for(const [k,v] of Object.entries({partner_id:cfg.partnerId,timestamp:ts,access_token:token,shop_id:shopId,sign}))u.searchParams.set(k,String(v));
+ if(method==="GET")for(const [k,v] of Object.entries(body||{})){
+   if(v===undefined||v===null||v==="")continue;
+   u.searchParams.set(k,Array.isArray(v)?v.join(","):String(v));
+ }
  const res=await fetch(u.toString(),{method,headers:{"content-type":"application/json"},body:method==="GET"?undefined:JSON.stringify(body),signal:AbortSignal.timeout(30000)});
  const data=await res.json().catch(()=>({}));
- if(!res.ok||data.error)throw new Error(data.message||data.msg||data.error||"Shopee API request failed (HTTP "+res.status+")");
+ if(!res.ok||data.error){
+   const message=String(data.message||data.msg||data.error||"Shopee API request failed");
+   const requestId=String(data.request_id||data.requestId||"");
+   throw new Error(message+" [endpoint="+path+"; method="+method+"; HTTP="+res.status+"; request_id="+(requestId||"n/a")+"; query_keys="+[...u.searchParams.keys()].filter(k=>!["access_token","sign"].includes(k)).join(",")+"]");
+ }
  return data;
 }
 async function workerShopeeRefresh(env,db,shopId) {
