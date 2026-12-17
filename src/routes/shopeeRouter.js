@@ -11,6 +11,7 @@ const shopeeOfficialPrintController = require("../controllers/shopeeOfficialPrin
 const shopeeStockController = require("../controllers/shopeeStockController");
 const shopeeAutoStockController = require("../controllers/shopeeAutoStockController");
 const shopeeRevenueController = require("../controllers/shopeeRevenueController");
+const shopeeProductAnalyticsController = require("../controllers/shopeeProductAnalyticsController");
 const shopeeProductManagementController = require("../controllers/shopeeProductManagementController");
 const shopeeStockSyncController = require("../controllers/shopeeStockSyncController");
 const shopeeReturnController = require("../controllers/shopeeReturnController");
@@ -314,6 +315,11 @@ router.post(
   ...adminAuth,
   shopeeAutoStockController.processSelectedOrdersAsync,
 );
+// =====================================================
+// PRODUCT SALES ANALYTICS
+// =====================================================
+router.get("/analytics/products", ...adminAuth, shopeeProductAnalyticsController.getProductSalesAnalytics);
+
 // =====================================================
 // REVENUE / FINANCE
 // =====================================================
