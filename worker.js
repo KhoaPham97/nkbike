@@ -4076,7 +4076,7 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
       }
 
       await runWorkerCronTask(db, "shopee_document_poll", "shopee-document-poll:" + minuteKey, scheduledTime, () => runWorkerShopeeDocumentPoll(env, db, scheduledTime));
-      if (minute === 0) {
+      if (minute === 0 && hour === 1) {
         const vietnamTime = new Date(time.getTime() + 7 * 60 * 60 * 1000);
         if (vietnamTime.getUTCDate() === 2) {
           const previousMonth = new Date(Date.UTC(vietnamTime.getUTCFullYear(), vietnamTime.getUTCMonth() - 1, 1));
@@ -4226,13 +4226,13 @@ export default {
         const jobs = [
           { id: "cron_dispatcher", name: "Bộ điều phối Cron", cron: "Theo lịch Worker", timezone: "UTC" },
           { id: "shopee_order_sync", name: "Đồng bộ đơn Shopee", cron: "* * * * * · thực thi mỗi 5 phút", timezone: "UTC" },
-          { id: "shopee_auto_stock", name: "Tự động xử lý đơn và tồn kho", cron: "* * * * * · theo intervalMinutes (1–60 phút)", timezone: "UTC", enabled: autoStockSettings?.enabled === true },
+          { id: "shopee_auto_stock", name: "Tự động xử lý đơn và tồn kho", cron: "*/5 * * * * · mỗi 5 phút nếu bật", timezone: "UTC", enabled: autoStockSettings?.enabled === true },
           { id: "shopee_stock_sync", name: "Đồng bộ tồn kho lên Shopee", cron: "* * * * * · thực thi mỗi 5 phút", timezone: "UTC", enabled: stockSyncSettings?.enabled === true },
-          { id: "shopee_auto_review", name: "Tự động trả lời đánh giá", cron: "* * * * * · kiểm tra mỗi phút, chạy theo cấu hình", timezone: "UTC", enabled: autoReviewSettings?.enabled === true },
-          { id: "shopee_review_sync", name: "Đồng bộ đánh giá (6 giờ/lần)", cron: "* * * * * · chạy khi phút 00 và giờ chia hết cho 6", timezone: "UTC" },
-          { id: "shopee_document_poll", name: "Kiểm tra chứng từ", cron: "* * * * * · thực thi mỗi 2 phút", timezone: "UTC" },
-          { id: "shopee_monthly_documents", name: "Tạo chứng từ tháng trước (08:01 ngày 2 Việt Nam)", cron: "* * * * * · điều kiện 08:01 ngày 2 Việt Nam", timezone: "UTC" },
-          { id: "low_stock_alert", name: "Cảnh báo tồn kho Zalo", cron: "0 1 * * *", timezone: "UTC" },
+          { id: "shopee_auto_review", name: "Tự động trả lời đánh giá", cron: "*/5 * * * * · mỗi 5 phút nếu bật", timezone: "UTC", enabled: autoReviewSettings?.enabled === true },
+          { id: "shopee_review_sync", name: "Đồng bộ đánh giá (6 giờ/lần)", cron: "*/5 * * * * · mỗi 5 phút", timezone: "UTC" },
+          { id: "shopee_document_poll", name: "Kiểm tra chứng từ", cron: "*/5 * * * * · mỗi 5 phút", timezone: "UTC" },
+          { id: "shopee_monthly_documents", name: "Tạo chứng từ tháng trước (08:01 ngày 2 Việt Nam)", cron: "*/5 * * * * · lịch tháng vẫn giữ điều kiện ngày 2 lúc 08:00 Việt Nam", timezone: "UTC" },
+          { id: "low_stock_alert", name: "Cảnh báo tồn kho Zalo", cron: "*/5 * * * * · mỗi 5 phút", timezone: "UTC" },
           { id: "inventory_reservation_reconciliation", name: "Đối soát giữ hàng", cron: "0 1 * * *", timezone: "UTC" }
         ];
         const latest = new Map();
