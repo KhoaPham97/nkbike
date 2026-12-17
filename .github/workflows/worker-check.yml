@@ -6,6 +6,7 @@ on:
     paths:
       - "worker.js"
       - "wrangler.jsonc"
+      - "wrangler.production.jsonc"
       - "package.json"
       - "package-lock.json"
       - ".github/workflows/worker-check.yml"
