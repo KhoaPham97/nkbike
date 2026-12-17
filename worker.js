@@ -2,8 +2,10 @@ import { MongoClient, ObjectId } from "mongodb";
 import bcrypt from "bcryptjs";
 
 const ALLOWED_ORIGINS = new Set([
-  "https://nk-admin.onrender.com",
+  "https://nk-admin.pages.dev",
+  "https://zalo-app.pages.dev",
   "https://nk-admin.phamdangkhoa0403.workers.dev",
+  "https://nk-admin.onrender.com",
   "https://zalo-app.onrender.com",
   "http://localhost:2999",
   "http://localhost:3000",
