@@ -1,4 +1,5 @@
 const cron = require("node-cron");
+const { isBackgroundJobsEnabled } = require("../utils/backgroundJobs");
 const axios = require("axios");
 const { Product } = require("../models/products");
 const { StockAlertConfig, StockAlertEvent } = require("../models/stockAlert");
@@ -140,6 +141,10 @@ async function checkLowStock() {
 }
 
 function startLowStockAlertJob() {
+  if (!isBackgroundJobsEnabled()) {
+    console.log("[Daily Low Stock Report] Background jobs disabled; skipped.");
+    return null;
+  }
   const task = cron.schedule("0 8 * * *", async () => {
     try {
       await sendDailyLowStockReport();
