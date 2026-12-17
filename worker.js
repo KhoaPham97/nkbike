@@ -3019,7 +3019,35 @@ async function runWorkerShopeeStockSync(env, db, scheduledTime) {
 async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
   if (cronExpression === "*/5 * * * *") {
     const client = new MongoClient(env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
-    try { await client.connect(); const db = client.db("nhatkhang"); const orderResult = await runWorkerShopeeOrderSync(env, db, scheduledTime); const stockResult = await runWorkerShopeeStockSync(env, db, scheduledTime); console.log("[Worker Cron] Shopee order sync:", JSON.stringify(orderResult)); console.log("[Worker Cron] Shopee stock sync:", JSON.stringify(stockResult)); } finally { await client.close().catch(() => {}); }
+    try {
+      await client.connect();
+      const db = client.db("nhatkhang");
+      const orderResult = await runWorkerShopeeOrderSync(env, db, scheduledTime);
+      const stockResult = await runWorkerShopeeStockSync(env, db, scheduledTime);
+      console.log("[Worker Cron] Shopee order sync:", JSON.stringify(orderResult));
+      console.log("[Worker Cron] Shopee stock sync:", JSON.stringify(stockResult));
+
+      // Auto-reply runs only when enabled and its configured interval has elapsed.
+      const autoReply = await db.collection("shopeeautoreviewsettings").findOne({ _id: "global" });
+      const intervalMs = Math.max(1, Number(autoReply?.intervalMinutes) || 15) * 60 * 1000;
+      const lastRunAt = autoReply?.lastRunAt ? new Date(autoReply.lastRunAt).getTime() : 0;
+      if (autoReply?.enabled === true && Date.now() - lastRunAt >= intervalMs) {
+        const internalRequest = new Request("https://worker.internal/api/shopee/reviews/auto-reply/run", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: "{}",
+        });
+        const internalUrl = new URL(internalRequest.url);
+        const response = await handleShopeeCoreWrites(internalRequest, env, db, corsHeaders(internalRequest), internalUrl);
+        const result = await response.json().catch(() => ({ success: false, message: "Invalid auto-reply response" }));
+        await db.collection("worker_cron_runs").updateOne(
+          { _id: "shopee-auto-review:" + new Date(scheduledTime).toISOString().slice(0, 16) },
+          { $set: { job: "shopee_auto_review", status: result.success ? "success" : "partial", scheduledTime: new Date(scheduledTime), finishedAt: new Date(), result }, $setOnInsert: { createdAt: new Date() } },
+          { upsert: true },
+        );
+        console.log("[Worker Cron] Shopee auto review:", JSON.stringify(result));
+      }
+    } finally { await client.close().catch(() => {}); }
     return;
   }
   if (cronExpression !== "17 20 * * *") {
