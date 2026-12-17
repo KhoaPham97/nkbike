@@ -12,5 +12,6 @@
   ],
   "vars": {
     "SHOPEE_ENV": "production",
-    "SHOPEE_API_BASE_URL": "https://partner.shopeemobile.com"
+    "SHOPEE_API_BASE_URL": "https://partner.shopeemobile.com",
+    "SHOPEE_REDIRECT_URI": "https://nkbike-api-staging.phamdangkhoa0403.workers.dev/api/shopee/callback"
   }}
