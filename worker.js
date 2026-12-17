@@ -896,6 +896,87 @@ async function handleVehicleRead(request, env, db, headers, url) {
 
 
 
+
+async function handleInventoryReservations(request, db, headers, url) {
+  const auth = await requireAdmin(request, null, db.collection("users"));
+  if (auth.error) return auth.error;
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  if (path === "/api/inventory/reservations/reconcile" && request.method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    const result = await reconcileWorkerInventoryReservations(db, { apply: body.apply === true });
+    return json({ ...result, message: result.locked
+      ? "Một tiến trình khác đang đối soát hàng giữ."
+      : result.blocked
+        ? "Tạm dừng cập nhật vì còn hàng giữ chưa xác định được sản phẩm hoặc biến thể."
+        : result.applied
+          ? "Đã đối soát và cập nhật bộ đếm hàng giữ."
+          : "Đây là bản xem trước. Gửi apply=true để cập nhật dữ liệu." }, 200, headers);
+  }
+  const source = String(url.searchParams.get("source") || "all").toLowerCase();
+  const type = String(url.searchParams.get("type") || "all");
+  const search = String(url.searchParams.get("search") || "").trim().toLowerCase().slice(0,100);
+  const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
+  const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 30));
+  const productMatch = path.match(/^\/api\/inventory\/reservations\/([a-f0-9]{24})$/i);
+  const orderMatch = path.match(/^\/api\/inventory\/reservations\/order\/(website|shopee)\/([a-f0-9]{24})$/i);
+  if (path !== "/api/inventory/reservations" && !productMatch && !orderMatch) {
+    return json({ success:false, error:"API_NOT_FOUND", path },404,headers);
+  }
+  if (orderMatch) {
+    const collection = orderMatch[1].toLowerCase() === "shopee" ? "shopeeorders" : "orders";
+    const order = await db.collection(collection).findOne({ _id:new ObjectId(orderMatch[2]) });
+    if (!order) return json({success:false,message:"Không tìm thấy đơn hàng"},404,headers);
+    return json({success:true,data:{source:orderMatch[1].toLowerCase(),sourceLabel:collection==="shopeeorders"?"Shopee":"Website",order}},200,headers);
+  }
+  const [products, websiteOrders, shopeeOrders, batches] = await Promise.all([
+    db.collection("products").find(productMatch ? {_id:new ObjectId(productMatch[1])} : {}, {projection:{title:1,code:1,brand:1,type:1,qty:1,reservedQty:1,thumbnail:1,variants:1,isVisible:1}}).toArray(),
+    source === "shopee" ? [] : db.collection("orders").find({status:{$in:["pending","confirmed","shipping"]},stockReserved:true}, {projection:{_id:1,code:1,status:1,customerName:1,customerPhone:1,items:1,created_at:1,updated_at:1,stockReserved:1,stockDeducted:1}}).toArray(),
+    source === "website" ? [] : db.collection("shopeeorders").find({"items.reservedQty":{$gt:0}}, {projection:{_id:1,shopId:1,orderSn:1,orderStatus:1,recipientName:1,recipientPhone:1,buyerUsername:1,items:1,createTime:1,updateTime:1,createdAt:1,updatedAt:1,stockStatus:1,stockDeducted:1}}).toArray(),
+    db.collection("inventorybatches").find({isActive:{$ne:false},...(productMatch?{productId:new ObjectId(productMatch[1])}:{})},{projection:{productId:1,variantCode:1,variantName:1,remainingQty:1}}).toArray()
+  ]);
+  if (productMatch && !products.length) return json({success:false,message:"Không tìm thấy sản phẩm"},404,headers);
+  const productMap = new Map(products.map(p=>[String(p._id),p]));
+  const physical = new Map();
+  for (const b of batches) {
+    const pid=String(b.productId), code=String(b.variantCode||"").trim().toUpperCase(), name=String(b.variantName||"").trim().toLowerCase();
+    const key=pid+":"+(code?"CODE:"+code:name?"NAME:"+name:"DEFAULT");
+    physical.set(key,(physical.get(key)||0)+Math.max(0,Number(b.remainingQty)||0));
+  }
+  const rows = new Map();
+  const variantKey=(pid,code,name)=>pid+":"+(String(code||"").trim()?"CODE:"+String(code).trim().toUpperCase():String(name||"").trim()?"NAME:"+String(name).trim().toLowerCase():"DEFAULT");
+  const ensure=(product,code,name)=>{
+    const pid=String(product._id);let row=rows.get(pid);
+    if(!row){row={productId:pid,title:product.title||"",code:product.code||"",brand:product.brand||"",type:String(product.type||""),typeName:({"1":"Phụ tùng xe đạp","2":"Phụ tùng xe điện","3":"Phụ tùng xe ba gác"})[String(product.type)]||"Khác",thumbnail:product.thumbnail||"",physicalQty:0,websiteQty:0,websiteReservedQty:0,shopeeReservedQty:0,totalOrders:0,variants:new Map()};rows.set(pid,row);}
+    const key=variantKey(pid,code,name);let v=row.variants.get(key);
+    if(!v){const pv=(product.variants||[]).find(x=>String(x.variantCode||"").trim().toUpperCase()===String(code||"").trim().toUpperCase()||( !code && name && String(x.name||"").trim().toLowerCase()===String(name).trim().toLowerCase()))||null;
+      const physicalKey=key;v={key,variantName:String(name||pv?.name||"Mặc định"),variantCode:String(code||pv?.variantCode||""),sku:String(pv?.sku||""),physicalQty:physical.has(physicalKey)?physical.get(physicalKey):Math.max(0,Number(pv?.qty??product.qty)||0),productReservedQty:Number(pv?.reservedQty)||0,websiteQty:0,websiteReservedQty:0,shopeeReservedQty:0,orders:[]};row.variants.set(key,v);}
+    return {row,v};
+  };
+  const addOrder=(sourceName,order,item,qty)=>{
+    const product=productMap.get(String(item.productId));if(!product||qty<=0)return;
+    const code=String(item.variantCode||item.variationSku||"").trim(),name=String(item.variantName||item.modelName||"").trim();
+    if(product.variants?.length&&!code&&!name)return;
+    const {row,v}=ensure(product,code,name);
+    if(sourceName==="website"){row.websiteQty+=qty;row.websiteReservedQty+=qty;v.websiteQty+=qty;v.websiteReservedQty+=qty;}
+    else{row.shopeeReservedQty+=qty;v.shopeeReservedQty+=qty;}
+    v.orders.push({source:sourceName,sourceLabel:sourceName==="shopee"?"Shopee":"Website",orderId:String(order._id),orderCode:String(sourceName==="shopee"?order.orderSn:order.code||""),orderStatus:String(sourceName==="shopee"?order.orderStatus:order.status||""),stockStatus:String(sourceName==="shopee"?order.stockStatus||"reserved":"reserved"),customerName:String(sourceName==="shopee"?(order.recipientName||order.buyerUsername||""):(order.customerName||"")),customerPhone:String(sourceName==="shopee"?(order.recipientPhone||""):(order.customerPhone||"")),productId:String(item.productId),productTitle:product.title||item.productTitle||item.itemName||"",variantName:name,variantCode:code,sku:String(item.itemSku||""),qty,createdAt:sourceName==="shopee"?(order.createTime||order.createdAt):(order.created_at),updatedAt:sourceName==="shopee"?(order.updateTime||order.updatedAt):(order.updated_at)});
+  };
+  for(const order of websiteOrders)for(const item of order.items||[])addOrder("website",order,item,Math.max(0,Number(item.qty)||0));
+  for(const order of shopeeOrders)for(const item of order.items||[])addOrder("shopee",order,item,Math.max(0,Number(item.reservedQty)||0));
+  let result=Array.from(rows.values()).map(row=>{
+    const variants=Array.from(row.variants.values()).map(v=>{v.orders.sort((a,b)=>new Date(b.createdAt||0)-new Date(a.createdAt||0));v.availableQty=Math.max(0,v.physicalQty-v.websiteReservedQty-v.shopeeReservedQty);v.totalOrders=v.orders.length;return v;});
+    row.variants=variants;row.physicalQty=variants.reduce((n,v)=>n+v.physicalQty,0);row.totalOrders=variants.reduce((n,v)=>n+v.totalOrders,0);row.availableQty=Math.max(0,row.physicalQty-row.websiteReservedQty-row.shopeeReservedQty);row.hasReservation=row.websiteReservedQty>0||row.shopeeReservedQty>0;return row;
+  }).filter(row=>row.hasReservation);
+  if(type!=="all")result=result.filter(x=>x.type===type);
+  if(search)result=result.filter(x=>[x.title,x.code,x.brand,x.productId,...x.variants.flatMap(v=>[v.variantName,v.variantCode,v.sku,...v.orders.map(o=>o.orderCode+" "+o.customerName+" "+o.customerPhone)])].join(" ").toLowerCase().includes(search));
+  result.sort((a,b)=>(b.shopeeReservedQty+b.websiteReservedQty)-(a.shopeeReservedQty+a.websiteReservedQty));
+  if(productMatch){const data=result[0];if(!data)return json({success:true,data:{productId:productMatch[1],title:products[0].title,variants:[],physicalQty:Number(products[0].qty)||0,websiteQty:0,websiteReservedQty:0,shopeeReservedQty:0,availableQty:Number(products[0].qty)||0}},200,headers);return json({success:true,data},200,headers);}
+  const summary=result.reduce((a,x)=>{a.totalProducts++;a.websiteQty+=x.websiteQty;a.websiteReservedQty+=x.websiteReservedQty;a.shopeeReservedQty+=x.shopeeReservedQty;a.totalOrders+=x.totalOrders;return a;},{totalProducts:0,websiteQty:0,websiteReservedQty:0,shopeeReservedQty:0,totalOrders:0});
+  const total=result.length,totalPages=Math.max(1,Math.ceil(total/limit));
+  return json({success:true,data:result.slice((page-1)*limit,page*limit),summary,pagination:{page,limit,total,totalPages}},200,headers);
+}
+
+
 async function handleInventoryRead(request, env, db, headers, url) {
   const auth = await requireAdmin(request, env, db.collection("users"));
   if (auth.error) return auth.error;
@@ -904,6 +985,7 @@ async function handleInventoryRead(request, env, db, headers, url) {
   const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 20));
   const search = String(url.searchParams.get("search") || "").trim().slice(0, 100);
   const rx = search ? new RegExp(workerEscapeRegex(search), "i") : null;
+  if (path.startsWith("/api/inventory/reservations")) return handleInventoryReservations(request, db, headers, url);
 
   if (path === "/api/inventory-batch" && request.method === "GET") {
     const filter = { isActive: { $ne: false } };
@@ -1152,7 +1234,7 @@ const reservationVariantKey = (productId, code, name = "") => {
   return normalizedName ? productId + ":NAME:" + normalizedName : productId + ":DEFAULT";
 };
 
-async function reconcileWorkerInventoryReservations(db) {
+async function reconcileWorkerInventoryReservations(db, { apply = true } = {}) {
   const locks = db.collection("inventory_reservation_locks");
   const lockId = "global";
   const owner = crypto.randomUUID();
@@ -1230,7 +1312,7 @@ async function reconcileWorkerInventoryReservations(db) {
       }
     }
 
-    const shouldApply = unmatched.length === 0;
+    const shouldApply = apply === true && unmatched.length === 0;
     const changedProducts = [];
     let variantsChanged = 0;
     let productCountersChanged = 0;
@@ -1287,7 +1369,7 @@ async function reconcileWorkerInventoryReservations(db) {
     }
 
     return {
-      success: true, applied: shouldApply, blocked: unmatched.length > 0,
+      success: true, applied: shouldApply, preview: apply !== true, blocked: unmatched.length > 0,
       summary: {
         productsScanned: products.length, productsChanged: changedProducts.length,
         productCountersChanged, variantsChanged, activeWebsiteOrders: websiteOrders.length,
