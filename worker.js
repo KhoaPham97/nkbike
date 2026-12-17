@@ -2993,7 +2993,12 @@ async function runWorkerShopeeStockSync(env, db, scheduledTime) {
 }
 
 async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
-  if (cronExpression === "*/5 * * * *") {\n    const client = new MongoClient(env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 });\n    try { await client.connect(); const db = client.db("nhatkhang"); const orderResult = await runWorkerShopeeOrderSync(env, db, scheduledTime); const stockResult = await runWorkerShopeeStockSync(env, db, scheduledTime); console.log("[Worker Cron] Shopee order sync:", JSON.stringify(orderResult)); console.log("[Worker Cron] Shopee stock sync:", JSON.stringify(stockResult)); } finally { await client.close().catch(() => {}); }\n    return;\n  }\n  if (cronExpression !== "17 20 * * *") {
+  if (cronExpression === "*/5 * * * *") {
+    const client = new MongoClient(env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
+    try { await client.connect(); const db = client.db("nhatkhang"); const orderResult = await runWorkerShopeeOrderSync(env, db, scheduledTime); const stockResult = await runWorkerShopeeStockSync(env, db, scheduledTime); console.log("[Worker Cron] Shopee order sync:", JSON.stringify(orderResult)); console.log("[Worker Cron] Shopee stock sync:", JSON.stringify(stockResult)); } finally { await client.close().catch(() => {}); }
+    return;
+  }
+  if (cronExpression !== "17 20 * * *") {
     console.warn("[Worker Cron] No handler registered for cron:", cronExpression);
     return;
   }
