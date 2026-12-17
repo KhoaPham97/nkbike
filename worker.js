@@ -2894,25 +2894,49 @@ async function runWorkerShopeeOrderSync(env, db, scheduledTime) {
         if (!shop.accessTokenExpiresAt || new Date(shop.accessTokenExpiresAt).getTime() < Date.now() + 60000) shop = await workerShopeeRefresh(env, db, sid);
         let cursor = "", more = true, iterations = 0, shopFetched = 0, shopSaved = 0;
         while (more && iterations++ < 50) {
-          const list = await workerShopeeShopCall(env, shop, "/api/v2/order/get_order_list", "GET", { time_range_field: "create_time", time_from: from, time_to: to, page_size: 100, cursor });
+          const list = await workerShopeeShopCall(env, shop, "/api/v2/order/get_order_list", "GET", { time_range_field: "update_time", time_from: from, time_to: to, page_size: 100, cursor });
           const response = list.response || list, rows = response.order_list || [];
           if (!rows.length) break;
           const sns = rows.map(x => String(x.order_sn || "")).filter(Boolean);
-          const detail = await workerShopeeShopCall(env, shop, "/api/v2/order/get_order_detail", "GET", { order_sn_list: sns.slice(0, 50).join(","), response_optional_fields: "buyer_user_id,buyer_username,recipient_address,item_list,pay_time,shipping_carrier,package_list,invoice_data" });
-          const orders = detail.response?.order_list || detail.order_list || [];
-          for (const o of orders) {
-            const orderSn = String(o.order_sn || "");
-            if (!orderSn) continue;
-            const items = (o.item_list || []).map(item => ({ itemId: String(item.item_id || ""), modelId: String(item.model_id || "0"), itemName: String(item.item_name || ""), modelName: String(item.model_name || ""), itemSku: String(item.item_sku || ""), variationSku: String(item.model_sku || ""), quantity: Number(item.model_quantity_purchased ?? item.quantity_purchased) || 0, unitPrice: Number(item.model_discounted_price ?? item.discounted_price ?? item.model_original_price ?? 0), totalPrice: Number(item.model_discounted_price ?? item.discounted_price ?? 0) * (Number(item.model_quantity_purchased ?? item.quantity_purchased) || 0), productId: null, variantCode: "", variantName: "", quantityMultiplier: 1, mappingStatus: "unmapped", allowStockDeduction: false }));
-            const itemKeys = [...new Set(items.map(x => x.itemId))];
-            const maps = itemKeys.length ? await db.collection("shopeeskumappings").find({ shopId: sid, itemId: { $in: itemKeys }, isActive: true }).toArray() : [];
-            const map = new Map(maps.map(x => [x.itemId + "_" + String(x.modelId || "0"), x]));
-            for (const it of items) { const m = map.get(it.itemId + "_" + it.modelId); if (m) { it.productId = m.productId || null; it.variantCode = String(m.variantCode || ""); it.variantName = String(m.variantName || ""); it.quantityMultiplier = Math.max(1, Number(m.quantityMultiplier) || 1); it.mappingStatus = it.productId && it.variantCode ? "mapped" : "unmapped"; it.allowStockDeduction = it.mappingStatus === "mapped" && m.allowStockDeduction === true; } }
-            const doc = { shopId: sid, orderSn, orderStatus: String(o.order_status || "").toUpperCase(), buyerUsername: String(o.buyer_username || ""), buyerUserId: String(o.buyer_user_id || ""), customerName: String(o.recipient_address?.name || o.buyer_username || "Khách Shopee"), recipientName: String(o.recipient_address?.name || ""), recipientPhone: String(o.recipient_address?.phone || ""), recipientAddress: String(o.recipient_address?.full_address || ""), shippingCarrier: String(o.shipping_carrier || ""), paymentMethod: String(o.payment_method || ""), totalAmount: Number(o.total_amount || 0), currency: String(o.currency || "VND"), createTime: o.create_time ? new Date(Number(o.create_time) * 1000) : new Date(), updateTime: o.update_time ? new Date(Number(o.update_time) * 1000) : new Date(), payTime: o.pay_time ? new Date(Number(o.pay_time) * 1000) : null, items, rawData: o, stockStatus: "pending", stockDeducted: false, updatedAt: new Date() };
-            await db.collection("shopeeorders").updateOne({ shopId: sid, orderSn }, { $set: doc, $setOnInsert: { createdAt: new Date() } }, { upsert: true });
-            shopSaved++; shopFetched++;
+          // Shopee order detail accepts at most 50 order_sn values per request.
+          for (let offset = 0; offset < sns.length; offset += 50) {
+            const detail = await workerShopeeShopCall(env, shop, "/api/v2/order/get_order_detail", "GET", { order_sn_list: sns.slice(offset, offset + 50).join(","), response_optional_fields: "buyer_user_id,buyer_username,recipient_address,item_list,pay_time,shipping_carrier,package_list,invoice_data" });
+            const orders = detail.response?.order_list || detail.order_list || [];
+            for (const o of orders) {
+              const orderSn = String(o.order_sn || "");
+              if (!orderSn) continue;
+              const previous = await db.collection("shopeeorders").findOne({ shopId: sid, orderSn });
+              const previousItems = new Map((previous?.items || []).map(item => [String(item.itemId || "") + "_" + String(item.modelId || "0"), item]));
+              const items = (o.item_list || []).map(item => {
+                const itemId = String(item.item_id || ""), modelId = String(item.model_id || "0");
+                const oldItem = previousItems.get(itemId + "_" + modelId) || {};
+                return { ...oldItem, itemId, modelId, itemName: String(item.item_name || ""), modelName: String(item.model_name || ""), itemSku: String(item.item_sku || ""), variationSku: String(item.model_sku || ""), quantity: Number(item.model_quantity_purchased ?? item.quantity_purchased) || 0, unitPrice: Number(item.model_discounted_price ?? item.discounted_price ?? item.model_original_price ?? 0), totalPrice: Number(item.model_discounted_price ?? item.discounted_price ?? 0) * (Number(item.model_quantity_purchased ?? item.quantity_purchased) || 0), productId: oldItem.productId || null, variantCode: String(oldItem.variantCode || ""), variantName: String(oldItem.variantName || ""), quantityMultiplier: Math.max(1, Number(oldItem.quantityMultiplier) || 1), mappingStatus: oldItem.mappingStatus || "unmapped", allowStockDeduction: oldItem.allowStockDeduction === true };
+              });
+              const itemKeys = [...new Set(items.map(x => x.itemId))];
+              const maps = itemKeys.length ? await db.collection("shopeeskumappings").find({ shopId: sid, itemId: { $in: itemKeys }, isActive: true }).toArray() : [];
+              const map = new Map(maps.map(x => [x.itemId + "_" + String(x.modelId || "0"), x]));
+              for (const it of items) {
+                const m = map.get(it.itemId + "_" + it.modelId);
+                if (m) {
+                  it.productId = m.productId || null;
+                  it.variantCode = String(m.variantCode || "");
+                  it.variantName = String(m.variantName || "");
+                  it.quantityMultiplier = Math.max(1, Number(m.quantityMultiplier) || 1);
+                  it.mappingStatus = it.productId && it.variantCode ? "mapped" : "unmapped";
+                  it.allowStockDeduction = it.mappingStatus === "mapped" && m.allowStockDeduction === true;
+                }
+              }
+              const doc = { shopId: sid, orderSn, orderStatus: String(o.order_status || "").toUpperCase(), buyerUsername: String(o.buyer_username || ""), buyerUserId: String(o.buyer_user_id || ""), customerName: String(o.recipient_address?.name || o.buyer_username || "Khách Shopee"), recipientName: String(o.recipient_address?.name || ""), recipientPhone: String(o.recipient_address?.phone || ""), recipientAddress: String(o.recipient_address?.full_address || ""), shippingCarrier: String(o.shipping_carrier || ""), paymentMethod: String(o.payment_method || ""), totalAmount: Number(o.total_amount || 0), currency: String(o.currency || "VND"), createTime: o.create_time ? new Date(Number(o.create_time) * 1000) : new Date(), updateTime: o.update_time ? new Date(Number(o.update_time) * 1000) : new Date(), payTime: o.pay_time ? new Date(Number(o.pay_time) * 1000) : null, items, rawData: o, updatedAt: new Date() };
+              await db.collection("shopeeorders").updateOne(
+                { shopId: sid, orderSn },
+                { $set: doc, $setOnInsert: { createdAt: new Date(), stockStatus: "pending", stockDeducted: false, stockReserved: false, returnReceived: false } },
+                { upsert: true },
+              );
+              shopSaved++; shopFetched++;
+            }
           }
-          cursor = String(response.next_cursor || ""); more = Boolean(response.more && cursor);
+          cursor = String(response.next_cursor || "");
+          more = Boolean(response.more && cursor);
         }
         fetched += shopFetched; saved += shopSaved;
       } catch (error) { errors.push({ shopId: sid, error: error?.message || String(error) }); }
