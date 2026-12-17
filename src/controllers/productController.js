@@ -477,6 +477,8 @@ module.exports = {
 
             weight: normalizeVariantNumber(variant.weight),
 
+            technicalSpecs: variant.technicalSpecs && typeof variant.technicalSpecs === "object" ? variant.technicalSpecs : undefined,
+
             qty: normalizeVariantNumber(variant.qty),
 
             // reservedQty do hệ thống đơn hàng quản lý.
@@ -542,6 +544,10 @@ module.exports = {
           : "1",
 
         compatibleVehicles,
+
+        technicalSpecs: data.technicalSpecs && typeof data.technicalSpecs === "object" ? data.technicalSpecs : {},
+        seo: data.seo && typeof data.seo === "object" ? data.seo : {},
+        salesContent: data.salesContent && typeof data.salesContent === "object" ? data.salesContent : {},
 
         variants,
 
@@ -673,6 +679,9 @@ module.exports = {
         "type",
         "isVisible",
         "compatibleVehicles",
+        "technicalSpecs",
+        "seo",
+        "salesContent",
       ];
 
       const results = await Promise.all(
@@ -850,6 +859,8 @@ module.exports = {
                   incoming.weight,
                   old?.weight ?? 0,
                 ),
+
+                technicalSpecs: incoming.technicalSpecs ?? old?.technicalSpecs,
 
                 packageQuantity: normalizeVariantPackageQuantity(
                   incoming.packageQuantity ?? old?.packageQuantity,
