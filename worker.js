@@ -2936,8 +2936,8 @@ async function handleShopeeCoreWrites(request,env,db,headers,url) {
   const filtered=keyword?data.filter(x=>x.itemName.toLowerCase().includes(keyword)||x.itemSku.toLowerCase().includes(keyword)||x.itemId.includes(keyword)):data;
   return json({success:true,source:"shopee_live",data:filtered,pagination:{page,pageSize,total:Number(response.total||data.length),totalPages:Math.ceil(Number(response.total||data.length)/pageSize),hasMore:Boolean(response.has_next_page),nextOffset:response.next_offset||""},requestId:list.request_id||null},200,headers);
  }
- const liveProduct=path.match(/^\/api\/shopee\/management\/products\/([^/]+)$/);
- if(liveProduct&&request.method==="GET"){
+ const liveProduct=path.match(/^\/api\/shopee\/management\/products\/([^/]+)(?:\/(prices|stock))?$/);
+ if(liveProduct&&!liveProduct[2]&&request.method==="GET"){
   const shopId=String(q.get("shopId")||q.get("shop_id")||"").trim();if(!shopId)return json({success:false,message:"Vui lòng chọn shop Shopee."},400,headers);
   let shop=await db.collection("shopeeshops").findOne({shopId});if(!shop)return json({success:false,message:"Không tìm thấy shop."},404,headers);if(!shop.accessTokenExpiresAt||new Date(shop.accessTokenExpiresAt).getTime()<Date.now()+60000)shop=await workerShopeeRefresh(env,db,shopId);
   const data=await workerShopeeShopCall(env,shop,"/api/v2/product/get_item_base_info","GET",{item_id_list:liveProduct[1],response_optional_fields:"item_sku,price_info,stock_info_v2,model,has_model,category_id,image,description,weight,dimension"});
@@ -3722,7 +3722,7 @@ export default {
       if (path.startsWith("/api/shopee/chat/")) return await handleShopeeChat(request,env,db,headers,url);
       if (["/api/shopee/reviews","/api/shopee/reviews/all","/api/shopee/reviews/auto-reply/history"].includes(path) && request.method === "GET") return await handleShopeeCoreWrites(request,env,db,headers,url);
       if (path.startsWith("/api/shopee/returns/") || path === "/api/shopee/returns") return await handleShopeeReturns(request,env,db,headers,url,client);
-      if (path.startsWith("/api/shopee/management/") || path.startsWith("/api/shopee/reviews/") || path.startsWith("/api/shopee/sync-runs/") || (path === "/api/shopee/shops" && request.method === "GET")) {
+      if ((path.startsWith("/api/shopee/management/") && !path.startsWith("/api/shopee/management/products")) || path.startsWith("/api/shopee/reviews/") || path.startsWith("/api/shopee/sync-runs/") || (path === "/api/shopee/shops" && request.method === "GET")) {
         if (request.method === "GET") return await handleShopeeReadManagement(request, env, db, headers, url);
       }
       if (/^\/api\/shopee\/orders\/[^/]+\/stock\/(preview|reserve|deduct|release)$/.test(path) && request.method === "POST") return await handleShopeeStockActions(request,env,db,headers,url,client);
