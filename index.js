@@ -12,6 +12,17 @@ const setupOrderNotificationSocket = require("./src/socket/orderNotificationSock
 const setupShopeeOrderSocket = require("./src/socket/shopeeOrderSocket");
 const setupShopeeReviewSocket = require("./src/socket/shopeeReviewSocket");
 
+const mongoose = require("./src/db/mongoose");
+const { isBackgroundJobsEnabled } = require("./src/utils/backgroundJobs");
+const { startShopeeOrderSyncJob } = require("./src/jobs/shopeeOrderSyncJob");
+const { startShopeeAutoStockJob } = require("./src/jobs/shopeeAutoStockJob");
+const { startShopeeAutoReviewJob } = require("./src/jobs/shopeeAutoReviewJob");
+const { startShopeeReviewSyncJob } = require("./src/jobs/shopeeReviewSyncJob");
+const { startShopeeStockSyncJob } = require("./src/jobs/shopeeStockSyncJob");
+const { startShopeeDocumentJob } = require("./src/jobs/shopeeDocumentJob");
+const { startLowStockAlertJob } = require("./src/jobs/lowStockAlertJob");
+const { startInventoryReservationReconciliationJob } = require("./src/jobs/inventoryReservationReconciliationJob");
+
 const server = http.createServer(app);
 
 const socketAllowedOrigins = [
@@ -54,7 +65,39 @@ server.listen(PORT, () => {
   console.log(
     `Server has started successfully in ${process.env.NODE_ENV} mode at port ${PORT}`,
   );
-  // All Render/Node background schedulers are intentionally disabled.
-  // Cloudflare Worker is the sole owner of scheduled jobs.
-  console.log("[BACKGROUND JOBS] Disabled on Render. Cloudflare Worker owns all schedules.");
+  startRenderBackgroundJobs().catch((error) => {
+    console.error("[BACKGROUND JOBS] Startup failed:", error);
+  });
 });
+
+async function startRenderBackgroundJobs() {
+  if (!isBackgroundJobsEnabled()) {
+    console.log("[BACKGROUND JOBS] Disabled. Set ENABLE_BACKGROUND_JOBS=true on the primary Render service.");
+    return;
+  }
+
+  // Wait until MongoDB is ready before initializing any scheduled task.
+  await mongoose.connection.asPromise();
+
+  const jobs = [
+    ["Shopee Order Sync", () => startShopeeOrderSyncJob(io)],
+    ["Shopee Auto Stock", () => startShopeeAutoStockJob()],
+    ["Shopee Auto Review", () => startShopeeAutoReviewJob(io)],
+    ["Shopee Review Sync", () => startShopeeReviewSyncJob()],
+    ["Shopee Stock Sync", () => startShopeeStockSyncJob()],
+    ["Shopee Documents", () => startShopeeDocumentJob()],
+    ["Daily Low Stock Alert", () => startLowStockAlertJob()],
+    ["Inventory Reservation Reconciliation", () => startInventoryReservationReconciliationJob()],
+  ];
+
+  for (const [name, start] of jobs) {
+    try {
+      const result = await start();
+      console.log(`[BACKGROUND JOBS] ${name} initialized:`, result ?? "started");
+    } catch (error) {
+      console.error(`[BACKGROUND JOBS] ${name} failed to initialize:`, error);
+    }
+  }
+
+  console.log("[BACKGROUND JOBS] Render scheduler initialization completed.");
+}
