@@ -3269,7 +3269,7 @@ function workerExtractStatementRevenue(text, periodKey) {
 async function handleShopeeCoreWrites(request,env,db,headers,url,client) {
  const internalCron=Boolean(env.JWT_SECRET)&&request.headers.get("x-worker-internal-cron")===env.JWT_SECRET;const auth=internalCron?{user:null}:await requireAdmin(request,env,db.collection("users"));if(auth.error)return auth.error;
  const path=pathname(url),q=url.searchParams,body=await request.json().catch(()=>({}));
- if(path==="/api/shopee/auth"&&request.method==="POST")return json({success:true,authUrl:await workerShopeePublicUrl(env,"/api/v2/shop/auth_partner")},200,headers);
+ if(path==="/api/shopee/auth"&&["GET","POST"].includes(request.method))return json({success:true,authUrl:await workerShopeePublicUrl(env,"/api/v2/shop/auth_partner")},200,headers);
  if(path==="/api/shopee/refresh-token"&&request.method==="POST"){
   const shopId=String(body.shopId||"").trim();if(!shopId)return json({success:false,message:"Vui lòng cung cấp shopId."},400,headers);
   const shop=await workerShopeeRefresh(env,db,shopId);return json({success:true,message:"Làm mới token thành công.",data:{shopId:shop.shopId,status:shop.status,accessTokenExpiresAt:shop.accessTokenExpiresAt}},200,headers);
@@ -4330,6 +4330,7 @@ export default {
         const failedRuns = runs.filter(run => ["failed", "partial", "blocked"].includes(run.status));
         return json({ success: true, worker: "nkbike-api-staging", timezone: "UTC", vietnamTimezone: "Asia/Ho_Chi_Minh", jobs: enrichedJobs, summary: { total: jobs.length, failed: failedRuns.filter(run => run.status === "failed").length, partial: failedRuns.filter(run => run.status === "partial").length, blocked: failedRuns.filter(run => run.status === "blocked").length, running: runs.filter(run => run.status === "running").length }, recentRuns: runs.slice(0, 50).map(run => ({ ...run, errorMessage: run.errorMessage || run.error || null })), checkedAt: new Date() }, 200, headers);
       }
+      if (path === "/api/shopee/auth" && request.method === "GET") return await handleShopeeCoreWrites(request,env,db,headers,url,client);
       if (path === "/api/shopee/callback" && request.method === "GET") return await workerShopeeCallback(request,env,db,headers,url);
       if (path === "/api/shopee/chat/review-tasks" || /^\/api\/shopee\/chat\/review-tasks\/[^/]+$/.test(path)) return await handleShopeeReturns(request,env,db,headers,url,client);
       if (path.startsWith("/api/shopee/inventory/")) return await handleShopeeInventory(request,env,db,headers,url,client);
