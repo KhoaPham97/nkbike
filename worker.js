@@ -3171,11 +3171,16 @@ async function workerShopeeShopCall(env,shop,path,method="GET",body={}) {
    u.searchParams.set(k,Array.isArray(v)?v.join(","):String(v));
  }
  const res=await workerShopeeFetch(env,u.toString(),{method,headers:{"content-type":"application/json"},body:method==="GET"?undefined:JSON.stringify(body),signal:AbortSignal.timeout(35000)});
- const data=await res.json().catch(()=>({}));
+ const responseText=await res.text().catch(()=> "");
+ let data={};
+ try { data=responseText?JSON.parse(responseText):{}; } catch { data={}; }
  if(!res.ok||data.error){
    const message=String(data.message||data.msg||data.error||"Shopee API request failed");
-   const requestId=String(data.request_id||data.requestId||"");
-   throw new Error(message+" [endpoint="+path+"; method="+method+"; HTTP="+res.status+"; request_id="+(requestId||"n/a")+"; query_keys="+[...u.searchParams.keys()].filter(k=>!["access_token","sign"].includes(k)).join(",")+"]");
+   const requestId=String(data.request_id||data.requestId||res.headers.get("x-request-id")||res.headers.get("cf-ray")||"");
+   // Keep a short diagnostic excerpt so we can distinguish Shopee errors from
+   // Cloudflare/tunnel/proxy errors. Never include request URL, access token or signature.
+   const preview=String(responseText||"").replace(/Bearer\\s+[^\\s"'<>]+/gi,"Bearer [REDACTED]").replace(/(access_token|refresh_token|sign|partner_key)\\s*[:=]\\s*["']?[^"',\\s&}<>]+/gi,"$1=[REDACTED]").replace(/\\s+/g," ").slice(0,1200);
+   throw new Error(message+" [endpoint="+path+"; method="+method+"; HTTP="+res.status+"; request_id="+(requestId||"n/a")+"; response_type="+String(res.headers.get("content-type")||"unknown")+"; query_keys="+[...u.searchParams.keys()].filter(k=>!["access_token","sign"].includes(k)).join(",")+"; response_preview="+(preview||"[empty]")+"]");
  }
  return data;
 }
