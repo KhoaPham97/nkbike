@@ -6,7 +6,6 @@ const http = require("http");
 const { Server } = require("socket.io");
 
 const { startShopeeAutoStockJob } = require("./src/jobs/shopeeAutoStockJob");
-const { startShopeeOrderSyncJob } = require("./src/jobs/shopeeOrderSyncJob");
 const { startShopeeAutoReviewJob } = require("./src/jobs/shopeeAutoReviewJob");
 const { startShopeeReviewSyncJob } = require("./src/jobs/shopeeReviewSyncJob");
 const { startShopeeStockSyncJob } = require("./src/jobs/shopeeStockSyncJob");
@@ -78,12 +77,7 @@ server.listen(PORT, async () => {
     console.error("[Shopee Auto Stock] Không thể khởi tạo:", error);
   }
 
-  try {
-    startShopeeOrderSyncJob(io);
-    console.log("[Shopee Order Sync] Khởi tạo thành công.");
-  } catch (error) {
-    console.error("[Shopee Order Sync] Không thể khởi tạo:", error);
-  }
+  console.log("[Shopee Order Sync] Render cron disabled; Cloudflare Worker owns this schedule.");
 
   try {
     await startShopeeAutoReviewJob(io);
