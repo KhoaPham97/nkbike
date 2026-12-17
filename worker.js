@@ -3560,13 +3560,10 @@ async function runWorkerShopeeOrderSync(env, db, scheduledTime) {
     throw error;
   });
   if (!lock) return { success: true, skipped: true, reason: "job_locked" };
+  // The dispatcher has already claimed this run and inserted status=running.
+  // Do not treat that same dispatcher-owned record as a duplicate execution.
   const runId = "shopee-order-sync:" + new Date(scheduledTime).toISOString().slice(0, 16);
   const runs = db.collection("worker_cron_runs");
-  const existing = await runs.findOne({ _id: runId });
-  if (existing?.status === "success" || existing?.status === "running") {
-    await db.collection("worker_cron_locks").updateOne({ _id: lockId }, { $set: { lockedUntil: null, owner: "" } });
-    return { success: true, skipped: true, reason: "already_run" };
-  }
   const startedAt = new Date();
   await runs.updateOne({ _id: runId }, { $set: { job: "shopee_order_sync", status: "running", startedAt, scheduledTime: new Date(scheduledTime) }, $setOnInsert: { createdAt: startedAt } }, { upsert: true });
   const from = Math.floor(Date.now() / 1000) - 15 * 86400;
