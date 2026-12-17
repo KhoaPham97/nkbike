@@ -3729,6 +3729,7 @@ async function runWorkerCronTask(db, job, runId, scheduledTime, task) {
     if (result?.error) errors.push(String(result.error));
     if (result?.message && result?.success === false) errors.push(String(result.message));
     if (Array.isArray(result?.errors)) errors.push(...result.errors.map(x => typeof x === "string" ? x : (x.error || x.message || JSON.stringify(x))));
+    if (Array.isArray(result?.unmatched)) errors.push(...result.unmatched.map(x => x.reason || x.message || JSON.stringify(x)));
     if (Array.isArray(result?.results)) {
       for (const item of result.results) if (item?.status === "failed" || item?.error || item?.message) errors.push(item.error || item.message || (item.shopId ? "Shop " + item.shopId + " thất bại" : JSON.stringify(item)));
     }
