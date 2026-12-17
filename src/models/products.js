@@ -91,6 +91,12 @@ const variantSchema = new mongoose.Schema(
       min: 0,
     },
 
+    // Thông số riêng của biến thể; chỉ dùng khi khác sản phẩm cha.
+    technicalSpecs: {
+      type: mongoose.Schema.Types.Mixed,
+      default: undefined,
+    },
+
     // Tồn kho thực tế.
     qty: {
       type: Number,
@@ -241,6 +247,24 @@ const productSchema = new mongoose.Schema(
     isVisible: {
       type: Boolean,
       default: true,
+    },
+
+    // Dữ liệu kỹ thuật linh hoạt theo từng ngành hàng, không ảnh hưởng tồn kho.
+    technicalSpecs: {
+      type: mongoose.Schema.Types.Mixed,
+      default: () => ({}),
+    },
+
+    // Nội dung tối ưu tìm kiếm trên sàn và website.
+    seo: {
+      type: mongoose.Schema.Types.Mixed,
+      default: () => ({}),
+    },
+
+    // Nội dung bán hàng và hướng dẫn sử dụng.
+    salesContent: {
+      type: mongoose.Schema.Types.Mixed,
+      default: () => ({}),
     },
 
     compatibleVehicles: {
