@@ -2983,16 +2983,29 @@ async function handleShopeeCoreWrites(request,env,db,headers,url) {
   const mappedProductMap=new Map(mappedProducts.map(x=>[String(x._id),x]));
   const reviewOps=[],mappingsByItem=new Map();
   for(const mapping of activeMappings){
-    const itemId=String(mapping.itemId||""),modelId=String(mapping.modelId||"0"),product=mappedProductMap.get(String(mapping.productId||""));
-    if(!itemId||!product)continue;
+    const itemId=String(mapping.itemId||"");
+    if(!itemId)continue;
     if(!mappingsByItem.has(itemId))mappingsByItem.set(itemId,[]);
     mappingsByItem.get(itemId).push(mapping);
+  }
+  for(const mapping of activeMappings){
+    const itemId=String(mapping.itemId||""),modelId=String(mapping.modelId||"0"),product=mappedProductMap.get(String(mapping.productId||""));
+    if(!itemId||!product)continue;
     const set={productId:String(product._id),productName:product.title||"",productImage:product.thumbnail||"",itemSku:String(mapping.itemSku||""),variationSku:String(mapping.variationSku||""),variantCode:String(mapping.variantCode||""),variantName:String(mapping.variantName||""),mappingStatus:"mapped"};
     reviewOps.push({updateMany:{filter:{shopId,itemId,modelId},update:{$set:set}}});
-    if((mappingsByItem.get(itemId)||[]).length===1)reviewOps.push({updateMany:{filter:{shopId,itemId,$or:[{modelId:""},{modelId:{$exists:false}}]},update:{$set:set}}});
   }
   let ambiguous=0;
-  for(const [itemId,itemMappings] of mappingsByItem.entries())if(itemMappings.length>1){reviewOps.push({updateMany:{filter:{shopId,itemId,$or:[{modelId:""},{modelId:{$exists:false}}]},update:{$set:{productId:"",productName:"",productImage:"",variantCode:"",variantName:"",mappingStatus:"ambiguous"}}}});ambiguous++;}
+  for(const [itemId,itemMappings] of mappingsByItem.entries()){
+    if(itemMappings.length===1){
+      const mapping=itemMappings[0],product=mappedProductMap.get(String(mapping.productId||""));
+      if(!product)continue;
+      const set={productId:String(product._id),productName:product.title||"",productImage:product.thumbnail||"",itemSku:String(mapping.itemSku||""),variationSku:String(mapping.variationSku||""),variantCode:String(mapping.variantCode||""),variantName:String(mapping.variantName||""),mappingStatus:"mapped"};
+      reviewOps.push({updateMany:{filter:{shopId,itemId,$or:[{modelId:""},{modelId:{$exists:false}}]},update:{$set:set}}});
+    }else{
+      reviewOps.push({updateMany:{filter:{shopId,itemId,$or:[{modelId:""},{modelId:{$exists:false}}]},update:{$set:{productId:"",productName:"",productImage:"",variantCode:"",variantName:"",mappingStatus:"ambiguous"}}}});
+      ambiguous++;
+    }
+  }
   const reviewBackfill=reviewOps.length?await db.collection("shopeereviews").bulkWrite(reviewOps,{ordered:false}):{modifiedCount:0};
   const byProduct=new Map(mappedProductIds.map(id=>[id,new Map()]));
   for(const mapping of activeMappings){const pid=String(mapping.productId||""),sid=String(mapping.shopId||""),iid=String(mapping.itemId||"");if(pid&&sid&&iid)byProduct.get(pid)?.set(sid+":"+iid,{shopId:sid,itemId:iid});}
