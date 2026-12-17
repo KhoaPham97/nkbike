@@ -2976,7 +2976,36 @@ async function handleShopeeCoreWrites(request,env,db,headers,url) {
     try{const result=await db.collection("shopeeskumappings").insertOne(mapping);existingKeys.add(key);created.push({mappingId:result.insertedId,itemId:item.itemId,modelId:item.modelId,itemName:item.itemName,modelName:item.modelName,shopeeSku:targetSku,productId:String(match.product._id),productName:match.product.title||match.product.name||"",variantCode:match.variantCode,variantName:match.variantName,matchType,allowStockDeduction:false});}
     catch(error){if(error?.code===11000){existingKeys.add(key);skipped.push({itemId:item.itemId,modelId:item.modelId,reason:"Mapping đã được tạo trước đó."});}else errors.push({itemId:item.itemId,modelId:item.modelId,message:error?.message||String(error)});}
   }
-  return json({success:true,message:"Đã hoàn tất tự động ghép SKU Shopee.",data:{totalProducts:products.length,totalShopeeProducts:itemIds.size,totalShopeeSkus:shopeeSkus.length,created,skipped,errors},summary:{totalShopeeProducts:itemIds.size,totalShopeeSkus:shopeeSkus.length,created:created.length,skipped:skipped.length,errors:errors.length}},200,headers);
+  const activeMappings=await db.collection("shopeeskumappings").find({shopId,isActive:true}).project({productId:1,itemId:1,modelId:1,itemSku:1,variationSku:1,variantCode:1,variantName:1}).toArray();
+  const mappedProductIds=[...new Set(activeMappings.map(x=>String(x.productId||"")).filter(Boolean))];
+  const productIdValues=mappedProductIds.map(id=>ObjectId.isValid(id)?new ObjectId(id):id);
+  const mappedProducts=productIdValues.length?await db.collection("products").find({_id:{$in:productIdValues}}).project({title:1,thumbnail:1}).toArray():[];
+  const mappedProductMap=new Map(mappedProducts.map(x=>[String(x._id),x]));
+  const reviewOps=[],mappingsByItem=new Map();
+  for(const mapping of activeMappings){
+    const itemId=String(mapping.itemId||""),modelId=String(mapping.modelId||"0"),product=mappedProductMap.get(String(mapping.productId||""));
+    if(!itemId||!product)continue;
+    if(!mappingsByItem.has(itemId))mappingsByItem.set(itemId,[]);
+    mappingsByItem.get(itemId).push(mapping);
+    const set={productId:String(product._id),productName:product.title||"",productImage:product.thumbnail||"",itemSku:String(mapping.itemSku||""),variationSku:String(mapping.variationSku||""),variantCode:String(mapping.variantCode||""),variantName:String(mapping.variantName||""),mappingStatus:"mapped"};
+    reviewOps.push({updateMany:{filter:{shopId,itemId,modelId},update:{$set:set}}});
+    if((mappingsByItem.get(itemId)||[]).length===1)reviewOps.push({updateMany:{filter:{shopId,itemId,$or:[{modelId:""},{modelId:{$exists:false}}]},update:{$set:set}}});
+  }
+  let ambiguous=0;
+  for(const [itemId,itemMappings] of mappingsByItem.entries())if(itemMappings.length>1){reviewOps.push({updateMany:{filter:{shopId,itemId,$or:[{modelId:""},{modelId:{$exists:false}}]},update:{$set:{productId:"",productName:"",productImage:"",variantCode:"",variantName:"",mappingStatus:"ambiguous"}}}});ambiguous++;}
+  const reviewBackfill=reviewOps.length?await db.collection("shopeereviews").bulkWrite(reviewOps,{ordered:false}):{modifiedCount:0};
+  const byProduct=new Map(mappedProductIds.map(id=>[id,new Map()]));
+  for(const mapping of activeMappings){const pid=String(mapping.productId||""),sid=String(mapping.shopId||""),iid=String(mapping.itemId||"");if(pid&&sid&&iid)byProduct.get(pid)?.set(sid+":"+iid,{shopId:sid,itemId:iid});}
+  const productOps=[],conflicts=[];
+  for(const [productId,pairs] of byProduct.entries()){
+    if(pairs.size>1){conflicts.push({productId,mappings:[...pairs.values()]});continue;}
+    const pair=[...pairs.values()][0]||{shopId:"",itemId:""};
+    productOps.push({updateOne:{filter:{_id:ObjectId.isValid(productId)?new ObjectId(productId):productId},update:{$set:{shopeeShopId:pair.shopId,shopeeItemId:pair.itemId,updated_at:new Date()}}}});
+  }
+  const productSyncResult=productOps.length?await db.collection("products").bulkWrite(productOps,{ordered:false}):{modifiedCount:0};
+  const productSync={updated:Number(productSyncResult.modifiedCount||0),skipped:conflicts.length,conflicts};
+  const reviewBackfillResult={mappings:activeMappings.length,linked:Number(reviewBackfill.modifiedCount||0),ambiguous};
+  return json({success:true,message:"Đã hoàn tất tự động ghép SKU Shopee.",data:{totalProducts:products.length,totalShopeeProducts:itemIds.size,totalShopeeSkus:shopeeSkus.length,created,skipped,errors},productSync,reviewBackfill:reviewBackfillResult,summary:{totalShopeeProducts:itemIds.size,totalShopeeSkus:shopeeSkus.length,created:created.length,skipped:skipped.length,errors:errors.length}},200,headers);
  }
 
  if(path==="/api/shopee/management/sku-mappings"&&request.method==="POST"){
