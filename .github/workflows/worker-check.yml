@@ -35,6 +35,9 @@ jobs:
       - name: Bundle Worker
         run: npx wrangler deploy --dry-run --outdir=.wrangler-build
 
+      - name: Bundle production Worker
+        run: npx wrangler deploy --dry-run --config wrangler.production.jsonc --outdir=.wrangler-production-build
+
   deploy-staging:
     name: Deploy and smoke-test staging
     if: github.event_name == 'push' && contains(fromJSON('["refs/heads/main","refs/heads/cloudflare-standalone-migration","refs/heads/feat/worker-users-products-read","refs/heads/feat/merge-worker-cron-after-api","refs/heads/feat/worker-customers-vehicles-read","refs/heads/feat/worker-inventory-read-apis","refs/heads/feat/worker-api-batch-next","refs/heads/feat/worker-remaining-api-migration","refs/heads/feat/worker-sku-analytics-api","refs/heads/feat/worker-order-outcome-analytics","refs/heads/feat/worker-shopee-read-management","refs/heads/feat/worker-shopee-stock-read-apis","refs/heads/feat/worker-shopee-order-read-apis","refs/heads/feat/worker-shopee-returns-stock-sync-reads","refs/heads/feat/worker-tiktok-read-apis","refs/heads/feat/worker-tiktok-mapping-write","refs/heads/feat/worker-product-crud","refs/heads/fix/worker-page-limit-build","refs/heads/feat/worker-cost-management-writes","refs/heads/feat/worker-order-read-apis","refs/heads/feat/worker-best-selling-products","refs/heads/feat/worker-order-create-stock-reservation","refs/heads/feat/worker-order-lifecycle","refs/heads/feat/worker-all-remaining-api-migration","refs/heads/feat/worker-shopee-order-management-full-api","refs/heads/feat/worker-shopee-returns-auto-stock-waybill","refs/heads/feat/worker-shopee-waybill-backfill-review-apis","refs/heads/feat/worker-shopee-revenue-documents","refs/heads/feat/worker-shopee-return-resync-doc-preview"]'), github.ref)
