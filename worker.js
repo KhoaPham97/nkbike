@@ -3024,8 +3024,23 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
       await client.connect();
       const db = client.db("nhatkhang");
       const orderResult = await runWorkerShopeeOrderSync(env, db, scheduledTime);
-      const stockResult = await runWorkerShopeeStockSync(env, db, scheduledTime);
       console.log("[Worker Cron] Shopee order sync:", JSON.stringify(orderResult));
+
+      // Deduct completed Shopee orders locally before publishing the new stock to Shopee.
+      const autoStockSettings = await db.collection("shopeeautostocksettings").findOne({ _id: "SHOPEE_AUTO_STOCK" });
+      if (autoStockSettings?.enabled === true) {
+        const autoStockRequest = new Request("https://worker.internal/api/shopee/auto-stock/run", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+        const autoStockResponse = await handleShopeeCoreWrites(autoStockRequest, env, db, corsHeaders(autoStockRequest), new URL(autoStockRequest.url));
+        const autoStockResult = await autoStockResponse.json().catch(() => ({ success: false, message: "Invalid auto-stock response" }));
+        await db.collection("worker_cron_runs").updateOne(
+          { _id: "shopee-auto-stock:" + new Date(scheduledTime).toISOString().slice(0, 16) },
+          { $set: { job: "shopee_auto_stock", status: autoStockResult.success ? "success" : "partial", scheduledTime: new Date(scheduledTime), finishedAt: new Date(), result: autoStockResult }, $setOnInsert: { createdAt: new Date() } },
+          { upsert: true },
+        );
+        console.log("[Worker Cron] Shopee auto stock:", JSON.stringify(autoStockResult));
+      }
+
+      const stockResult = await runWorkerShopeeStockSync(env, db, scheduledTime);
       console.log("[Worker Cron] Shopee stock sync:", JSON.stringify(stockResult));
       const autoReply = await db.collection("shopeeautoreviewsettings").findOne({ _id: "global" });
       const intervalMs = Math.max(1, Number(autoReply?.intervalMinutes) || 15) * 60 * 1000;
