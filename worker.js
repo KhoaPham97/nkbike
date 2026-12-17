@@ -4118,7 +4118,8 @@ async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
         if (vietnamTime.getUTCDate() === 2) {
           const previousMonth = new Date(Date.UTC(vietnamTime.getUTCFullYear(), vietnamTime.getUTCMonth() - 1, 1));
           const monthKey = previousMonth.getUTCFullYear() + "-" + String(previousMonth.getUTCMonth() + 1).padStart(2, "0");
-          await runWorkerCronTask(db, "shopee_monthly_documents", "shopee-monthly-documents:" + minuteKey, scheduledTime, () => runWorkerShopeeMonthlyDocuments(env, db, scheduledTime));
+          const monthlyDue = await workerCronIntervalDue(db, "shopee_monthly_documents", scheduledTime, 43200);
+          if (monthlyDue.due) await runWorkerCronTask(db, "shopee_monthly_documents", "shopee-monthly-documents:" + minuteKey, scheduledTime, () => runWorkerShopeeMonthlyDocuments(env, db, scheduledTime));
         }
       }
       const reviewSyncDue = await workerCronIntervalDue(db, "shopee_review_sync", scheduledTime, 60);
