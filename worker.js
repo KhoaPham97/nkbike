@@ -4256,6 +4256,7 @@ export default {
         if (request.method === "GET") return await handleShopeeStockRead(request, env, db, headers, url);
       }
       if (path === "/api/shopee/cron/settings" && request.method === "PUT") {
+        const body = await request.json().catch(() => ({}));
         const admin = await requireAdmin(request, env, db.collection("users"));
         if (admin.error) return admin.error;
         const jobId = String(body.jobId || "").trim();
