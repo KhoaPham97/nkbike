@@ -2492,7 +2492,7 @@ async function handleVehicleMutations(request,env,db,headers,url) {
 
 async function handleUserMutations(request,env,db,headers,url) {
  const auth=await requireAdmin(request,env,db.collection("users"));if(auth.error)return auth.error;
- const users=db.collection("users"),path=url.pathname.replace(/\/+$/,"")||"/",m=path.match(/^\/api\/user\/([^/]+)\\/admin$/),body=await request.json().catch(()=>({}));
+ const users=db.collection("users"),path=url.pathname.replace(/\/+$/,"")||"/",m=path.match(/^\/api\/user\/([^/]+)\/admin$/),body=await request.json().catch(()=>({}));
  if(m&&request.method==="DELETE"){
   if(!ObjectId.isValid(m[1]))return json({success:false,message:"ID người dùng không hợp lệ"},400,headers);
   if(String(auth.user._id)===m[1])return json({success:false,message:"Không thể tự xóa tài khoản đang đăng nhập"},409,headers);
