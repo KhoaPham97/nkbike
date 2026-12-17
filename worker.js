@@ -3148,7 +3148,7 @@ async function runWorkerShopeeDocumentPoll(env, db, scheduledTime) {
         if ((status === 2 || status === 3) && data.file_link) {
           set.status = "ready"; set.remoteFileUrl = String(data.file_link); set.fileName = String(data.file_name || doc.fileName || (doc.kind + "-" + doc.periodKey));
           ready++;
-        } else if (status === 0 || status === 4 || data.error) {
+        } else if (status === 0 || status === 4 || data.error || status === 3) {
           set.status = "failed"; set.error = String(data.message || data.error || ("Shopee document status " + status)); failed++;
         } else set.status = "processing";
         await db.collection("shopeedocuments").updateOne({ _id: doc._id }, { $set: set });
@@ -3214,6 +3214,16 @@ async function runWorkerLowStockAlert(env, db, scheduledTime) {
   const startedAt = new Date();
   await runs.updateOne({ _id: runId }, { $set: { job: "low_stock_alert", status: "running", startedAt, scheduledTime: new Date(scheduledTime) }, $setOnInsert: { createdAt: startedAt } }, { upsert: true });
   try {
+    const seedProducts = await db.collection("products").find({}, { projection: { _id: 1, variants: 1 } }).toArray();
+    const seedOps = [];
+    for (const product of seedProducts) {
+      const variants = Array.isArray(product.variants) && product.variants.length ? product.variants : [null];
+      for (const variant of variants) {
+        const variantCode = variant ? String(variant.variantCode || variant.sku || variant._id || variant.name || "PRODUCT") : "PRODUCT";
+        seedOps.push({ updateOne: { filter: { productId: product._id, variantCode }, update: { $setOnInsert: { threshold: 50, enabled: true, belowThreshold: false } }, upsert: true } });
+      }
+    }
+    if (seedOps.length) await db.collection("stockalertconfigs").bulkWrite(seedOps, { ordered: false });
     const configs = await db.collection("stockalertconfigs").find({ enabled: true }).toArray();
     const productIds = [...new Set(configs.map(x => x.productId).filter(Boolean))];
     const ids = productIds.map(id => ObjectId.isValid(String(id)) ? new ObjectId(String(id)) : id);
@@ -3225,7 +3235,9 @@ async function runWorkerLowStockAlert(env, db, scheduledTime) {
       if (!product) continue;
       const variant = config.variantCode === "PRODUCT" ? null : (product.variants || []).find(v => String(v.variantCode || v.sku || v._id || v.name) === String(config.variantCode));
       if (config.variantCode !== "PRODUCT" && !variant) continue;
-      const available = Math.max(0, Number(variant ? variant.qty : product.qty || 0) - Number(variant ? variant.reservedQty : product.reservedQty || 0));
+      const physicalQty = variant ? Number(variant.qty || 0) : Number(product.qty || 0);
+      const reservedQty = variant ? Number(variant.reservedQty || 0) : Number(product.reservedQty || 0);
+      const available = Math.max(0, physicalQty - reservedQty);
       const threshold = Math.max(0, Number(config.threshold) || 0);
       const below = available <= threshold;
       await db.collection("stockalertconfigs").updateOne({ _id: config._id }, { $set: { belowThreshold: below, lastCheckedQty: available, ...(below ? { lastTriggeredAt: new Date() } : {}) } });
@@ -3243,8 +3255,9 @@ async function runWorkerLowStockAlert(env, db, scheduledTime) {
       const data = await response.json().catch(() => ({}));
       delivery = Number(data.error) === 0 ? { status: "sent" } : { status: "failed", error: data.message || ("Zalo API error " + data.error) };
     }
-    const result = { success: delivery.status === "sent" || delivery.status === "pending_setup", checked: configs.length, low: low.length, delivery };
-    await runs.updateOne({ _id: runId }, { $set: { status: delivery.status === "failed" ? "partial" : "success", finishedAt: new Date(), durationMs: Date.now() - startedAt.getTime(), result } });
+    const result = { success: delivery.status === "sent", checked: configs.length, low: low.length, delivery };
+    const runStatus = delivery.status === "pending_setup" ? "blocked" : delivery.status === "failed" ? "partial" : "success";
+    await runs.updateOne({ _id: runId }, { $set: { status: runStatus, finishedAt: new Date(), durationMs: Date.now() - startedAt.getTime(), result } });
     return result;
   } catch (error) {
     await runs.updateOne({ _id: runId }, { $set: { status: "failed", finishedAt: new Date(), error: error?.message || String(error) } });
@@ -3402,12 +3415,17 @@ export default {
       if (path === "/api/shopee/cron/status" && request.method === "GET") {
         const admin = await requireAdmin(request, env, db.collection("users"));
         if (admin.error) return admin.error;
-        const runs = await db.collection("worker_cron_runs").find({ job: { $in: ["shopee_order_sync", "shopee_auto_stock", "shopee_stock_sync", "shopee_auto_review", "shopee_review_sync", "shopee_document_poll", "shopee_monthly_documents", "low_stock_alert", "inventory_reservation_reconciliation"] } }).sort({ scheduledTime: -1 }).limit(100).toArray();
+        const [runs, autoStockSettings, stockSyncSettings, autoReviewSettings] = await Promise.all([
+          db.collection("worker_cron_runs").find({ job: { $in: ["shopee_order_sync", "shopee_auto_stock", "shopee_stock_sync", "shopee_auto_review", "shopee_review_sync", "shopee_document_poll", "shopee_monthly_documents", "low_stock_alert", "inventory_reservation_reconciliation"] } }).sort({ scheduledTime: -1 }).limit(100).toArray(),
+          db.collection("shopeeautostocksettings").findOne({ _id: "SHOPEE_AUTO_STOCK" }),
+          db.collection("shopeestocksyncsettings").findOne({ _id: "global" }),
+          db.collection("shopeeautoreviewsettings").findOne({ _id: "global" })
+        ]);
         const jobs = [
           { id: "shopee_order_sync", name: "Đồng bộ đơn Shopee", cron: "*/5 * * * *", timezone: "UTC" },
-          { id: "shopee_auto_stock", name: "Tự động xử lý đơn và tồn kho", cron: "*/5 * * * *", timezone: "UTC", setting: "shopeeautostocksettings.enabled" },
-          { id: "shopee_stock_sync", name: "Đồng bộ tồn kho lên Shopee", cron: "*/5 * * * *", timezone: "UTC", setting: "shopeestocksyncsettings.enabled" },
-          { id: "shopee_auto_review", name: "Tự động trả lời đánh giá", cron: "*/5 * * * *", timezone: "UTC", setting: "shopeeautoreviewsettings.enabled" },
+          { id: "shopee_auto_stock", name: "Tự động xử lý đơn và tồn kho", cron: "*/5 * * * *", timezone: "UTC", enabled: autoStockSettings?.enabled === true },
+          { id: "shopee_stock_sync", name: "Đồng bộ tồn kho lên Shopee", cron: "*/5 * * * *", timezone: "UTC", enabled: stockSyncSettings?.enabled === true },
+          { id: "shopee_auto_review", name: "Tự động trả lời đánh giá", cron: "*/5 * * * *", timezone: "UTC", enabled: autoReviewSettings?.enabled === true },
           { id: "shopee_review_sync", name: "Đồng bộ đánh giá", cron: "0 */6 * * *", timezone: "UTC" },
           { id: "shopee_document_poll", name: "Kiểm tra chứng từ", cron: "*/2 * * * *", timezone: "UTC" },
           { id: "shopee_monthly_documents", name: "Tạo chứng từ tháng trước", cron: "20 20 1 * *", timezone: "UTC" },
@@ -3416,7 +3434,7 @@ export default {
         ];
         const latest = new Map();
         for (const run of runs) if (!latest.has(run.job)) latest.set(run.job, run);
-        return json({ success: true, worker: "nkbike-api-staging", timezone: "UTC", vietnamTimezone: "Asia/Ho_Chi_Minh", jobs: jobs.map(job => ({ ...job, enabled: true, latest: latest.get(job.id) || null })), recentRuns: runs.slice(0, 50), checkedAt: new Date() }, 200, headers);
+        return json({ success: true, worker: "nkbike-api-staging", timezone: "UTC", vietnamTimezone: "Asia/Ho_Chi_Minh", jobs: jobs.map(job => ({ enabled: true, ...job, latest: latest.get(job.id) || null })), recentRuns: runs.slice(0, 50), checkedAt: new Date() }, 200, headers);
       }
       if (path === "/api/shopee/callback" && request.method === "GET") return await workerShopeeCallback(request,env,db,headers,url);
       if (path.startsWith("/api/shopee/chat/")) return await handleShopeeChat(request,env,db,headers,url);
