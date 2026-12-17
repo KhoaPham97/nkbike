@@ -2429,6 +2429,91 @@ async function handleProductMutations(request,env,db,headers,url) {
 }
 
 
+
+
+async function handleCustomerMutations(request,env,db,headers,url) {
+ const auth=await requireAdmin(request,env,db.collection("users"));if(auth.error)return auth.error;
+ const col=db.collection("customers"),path=url.pathname.replace(/\/+$/,"")||"/",match=path.match(/^\/api\/customers\/([^/]+)(?:\/debt)?$/),body=await request.json().catch(()=>({}));
+ const safe=x=>String(x??"").trim(),id=match?.[1];
+ if(request.method==="POST"&&path==="/api/customers"){
+  if(!safe(body.name))return json({success:false,message:"Tên khách hàng là bắt buộc"},400,headers);
+  const username=safe(body.username).toLowerCase()||("customer"+crypto.randomUUID().replace(/-/g,"").slice(0,10));
+  if(await col.findOne({username}))return json({success:false,message:"Username đã được sử dụng"},409,headers);
+  const pass=safe(body.password)||"nhatkhangbike";if(pass.length<6)return json({success:false,message:"Mật khẩu phải có ít nhất 6 ký tự"},400,headers);
+  const doc={name:safe(body.name),phone:safe(body.phone),address:safe(body.address),email:safe(body.email).toLowerCase(),username,password:await bcrypt.hash(pass,12),status:body.status||"pending",note:safe(body.note),totalOrders:0,totalSpent:0,totalPurchased:0,totalPaid:0,debt:0,created_at:new Date(),updated_at:new Date()};
+  const r=await col.insertOne(doc);delete doc.password;return json({success:true,message:"Thêm khách hàng thành công",customer:{...doc,_id:r.insertedId},passwordDefault:!body.password},201,headers);
+ }
+ if(match&&request.method==="PUT"){
+  if(!ObjectId.isValid(id))return json({success:false,message:"ID khách hàng không hợp lệ"},400,headers);
+  const set={updated_at:new Date()};for(const k of ["name","phone","address","email","username","status","note"])if(body[k]!==undefined)set[k]=k==="email"||k==="username"?safe(body[k]).toLowerCase():safe(body[k]);
+  if(set.name==="")return json({success:false,message:"Tên khách hàng không được để trống"},400,headers);
+  if(set.username&&await col.findOne({username:set.username,_id:{$ne:new ObjectId(id)}}))return json({success:false,message:"Username đã được sử dụng"},409,headers);
+  const r=await col.findOneAndUpdate({_id:new ObjectId(id)},{$set:set},{returnDocument:"after"});if(!r)return json({success:false,message:"Không tìm thấy khách hàng"},404,headers);delete r.password;return json({success:true,message:"Cập nhật khách hàng thành công",customer:r},200,headers);
+ }
+ if(match&&request.method==="DELETE"){
+  if(!ObjectId.isValid(id))return json({success:false,message:"ID khách hàng không hợp lệ"},400,headers);
+  const r=await col.deleteOne({_id:new ObjectId(id)});return r.deletedCount?json({success:true,message:"Xóa khách hàng thành công"},200,headers):json({success:false,message:"Không tìm thấy khách hàng"},404,headers);
+ }
+ if(match&&request.method==="PATCH"&&path.endsWith("/debt")){
+  const debt=Math.max(0,Number(body.debt)||0);const r=await col.findOneAndUpdate({_id:new ObjectId(id)},{$set:{debt,updated_at:new Date()}},{returnDocument:"after"});if(!r)return json({success:false,message:"Không tìm thấy khách hàng"},404,headers);delete r.password;return json({success:true,customer:r},200,headers);
+ }
+ return json({success:false,error:"API_NOT_MIGRATED",path},501,headers);
+}
+
+async function handleVehicleMutations(request,env,db,headers,url) {
+ const auth=await requireAdmin(request,env,db.collection("users"));if(auth.error)return auth.error;
+ const col=db.collection("vehicles"),path=url.pathname.replace(/\/+$/,"")||"/",match=path.match(/^\/api\/vehicles\/([^/]+)$/),body=await request.json().catch(()=>({}));
+ const safe=x=>String(x??"").trim();
+ if(request.method==="POST"&&path==="/api/vehicles"){
+  if(!safe(body.name)||!["1","2","3"].includes(String(body.type)))return json({success:false,message:"Tên xe và loại xe 1/2/3 là bắt buộc"},400,headers);
+  const doc={name:safe(body.name),brand:safe(body.brand),type:String(body.type),image:safe(body.image),description:String(body.description||""),isVisible:body.isVisible!==false,created_at:new Date(),updated_at:new Date()};
+  const dupe=await col.findOne({name:{$regex:"^"+escapeRegex(doc.name)+"$",$options:"i"},brand:doc.brand||"",type:doc.type});if(dupe)return json({success:false,message:"Xe này đã tồn tại",vehicle:dupe},409,headers);
+  const r=await col.insertOne(doc);return json({success:true,message:"Tạo xe thành công",vehicle:{...doc,_id:r.insertedId}},201,headers);
+ }
+ if(match&&request.method==="PUT"){
+  if(!ObjectId.isValid(match[1]))return json({success:false,message:"ID xe không hợp lệ"},400,headers);
+  const set={updated_at:new Date()};for(const k of ["name","brand","type","image","description","isVisible"])if(body[k]!==undefined)set[k]=k==="isVisible"?Boolean(body[k]):k==="type"?String(body[k]):k==="description"?String(body[k]):safe(body[k]);
+  if(set.type&&!["1","2","3"].includes(set.type))return json({success:false,message:"Loại xe không hợp lệ"},400,headers);
+  if(set.name==="")return json({success:false,message:"Tên xe không được để trống"},400,headers);
+  const old=await col.findOne({_id:new ObjectId(match[1])});if(!old)return json({success:false,message:"Không tìm thấy xe"},404,headers);
+  const name=set.name??old.name,brand=set.brand??old.brand,type=set.type??old.type;
+  const dupe=await col.findOne({_id:{$ne:old._id},name:{$regex:"^"+escapeRegex(name)+"$",$options:"i"},brand:brand||"",type});if(dupe)return json({success:false,message:"Xe này đã tồn tại"},409,headers);
+  const r=await col.findOneAndUpdate({_id:old._id},{$set:set},{returnDocument:"after"});return json({success:true,message:"Cập nhật xe thành công",vehicle:r},200,headers);
+ }
+ if(match&&request.method==="DELETE"){
+  if(!ObjectId.isValid(match[1]))return json({success:false,message:"ID xe không hợp lệ"},400,headers);
+  const oid=new ObjectId(match[1]),count=await db.collection("products").countDocuments({compatibleVehicles:{$in:[oid,match[1]]}});
+  if(count)return json({success:false,message:"Không thể xóa xe vì đang có sản phẩm liên kết",productCount:count},409,headers);
+  const r=await col.deleteOne({_id:oid});return r.deletedCount?json({success:true,message:"Xóa xe thành công"},200,headers):json({success:false,message:"Không tìm thấy xe"},404,headers);
+ }
+ return json({success:false,error:"API_NOT_MIGRATED",path},501,headers);
+}
+
+
+async function handleUserMutations(request,env,db,headers,url) {
+ const auth=await requireAdmin(request,env,db.collection("users"));if(auth.error)return auth.error;
+ const users=db.collection("users"),path=url.pathname.replace(/\/+$/,"")||"/",m=path.match(/^\/api\/user\/([^/]+)\/admin$/),body=await request.json().catch(()=>({}));
+ if(m&&request.method==="DELETE"){
+  if(!ObjectId.isValid(m[1]))return json({success:false,message:"ID người dùng không hợp lệ"},400,headers);
+  if(String(auth.user._id)===m[1])return json({success:false,message:"Không thể tự xóa tài khoản đang đăng nhập"},409,headers);
+  const r=await users.deleteOne({_id:new ObjectId(m[1])});return r.deletedCount?json({success:true,message:"User removed"},200,headers):json({success:false,message:"Không tìm thấy user"},404,headers);
+ }
+ if(m&&request.method==="PATCH"){
+  if(!ObjectId.isValid(m[1]))return json({success:false,message:"ID người dùng không hợp lệ"},400,headers);
+  const allowed=["name","surname","username","email","address1","address2","country","city","role","memberShip","language","contactNum","status"];
+  const set={updatedAt:new Date()};for(const k of allowed)if(body[k]!==undefined)set[k]=body[k];
+  const r=await users.findOneAndUpdate({_id:new ObjectId(m[1])},{$set:set},{returnDocument:"after"});if(!r)return json({success:false,message:"Không tìm thấy user"},404,headers);delete r.password;delete r.tokens;delete r.location;return json(r,200,headers);
+ }
+ if(path==="/api/admin/change-password"&&request.method==="PUT"){
+  const current=String(body.currentPassword||body.oldPassword||""),next=String(body.newPassword||body.password||"");
+  if(next.length<8)return json({success:false,message:"Mật khẩu mới phải có ít nhất 8 ký tự"},400,headers);
+  if(!await bcrypt.compare(current,auth.user.password||""))return json({success:false,message:"Mật khẩu hiện tại không đúng"},401,headers);
+  const hash=await bcrypt.hash(next,12);await users.updateOne({_id:auth.user._id},{$set:{password:hash,tokens:[],updatedAt:new Date()}});
+  return json({success:true,message:"Đổi mật khẩu thành công. Hãy đăng nhập lại."},200,headers);
+ }
+ return json({success:false,error:"API_NOT_MIGRATED",path},501,headers);
+}
+
 async function runWorkerScheduledJob(env, cronExpression, scheduledTime) {
   if (cronExpression !== "17 20 * * *") {
     console.warn("[Worker Cron] No handler registered for cron:", cronExpression);
@@ -2524,9 +2609,11 @@ export default {
 
       if (path === "/api/customers" || path.startsWith("/api/customers/")) {
         if (request.method === "GET") return await handleCustomerRead(request, env, db, headers, url);
+        if (["POST","PUT","PATCH","DELETE"].includes(request.method)) return await handleCustomerMutations(request,env,db,headers,url);
       }
       if (path === "/api/vehicles" || path.startsWith("/api/vehicles/")) {
-        return await handleVehicleRead(request, env, db, headers, url);
+        if (request.method === "GET") return await handleVehicleRead(request, env, db, headers, url);
+        if (["POST","PUT","DELETE"].includes(request.method)) return await handleVehicleMutations(request,env,db,headers,url);
       }
 
 
@@ -2572,6 +2659,9 @@ export default {
 
       if ((path === "/api/users" || path.startsWith("/api/user/")) && request.method === "GET") {
         return await handleUsers(request, env, db, headers, url);
+      }
+      if (path.startsWith("/api/user/") && ["PATCH","DELETE"].includes(request.method) || path === "/api/admin/change-password" && request.method === "PUT") {
+        return await handleUserMutations(request,env,db,headers,url);
       }
 
       if ((path === "/api/products" && ["POST","PATCH"].includes(request.method)) || (/^\/api\/products\/[^/]+$/.test(path) && request.method === "DELETE")) {
