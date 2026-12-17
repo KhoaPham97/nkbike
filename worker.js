@@ -3117,8 +3117,8 @@ async function workerShopeeSign(message,key) {
 function workerShopeeConfig(env) {
  const partnerId=String(env.SHOPEE_PARTNER_ID||""),partnerKey=String(env.SHOPEE_PARTNER_KEY||"");
  if(!partnerId||!partnerKey)throw new Error("Worker thiếu SHOPEE_PARTNER_ID hoặc SHOPEE_PARTNER_KEY secrets.");
- const live=/^(production|live)$/i.test(String(env.SHOPEE_ENV||"sandbox"));
- return {partnerId,partnerKey,baseUrl:String(env.SHOPEE_API_BASE_URL||(live?"https://partner.shopeemobile.com":"https://partner.test-stable.shopeemobile.com")).replace(/\/+$/,""),redirectUri:String(env.SHOPEE_REDIRECT_URI||""),frontend:String(env.SHOPEE_FRONTEND_URL||"https://nk-admin.onrender.com/admin")};
+ const baseUrl="https://partner.shopeemobile.com";
+ return {partnerId,partnerKey,baseUrl,redirectUri:String(env.SHOPEE_REDIRECT_URI||""),frontend:String(env.SHOPEE_FRONTEND_URL||"https://nk-admin.onrender.com/admin")};
 }
 async function workerShopeePublicUrl(env,path) {
  const cfg=workerShopeeConfig(env);if(!cfg.redirectUri)throw new Error("Thiếu SHOPEE_REDIRECT_URI Worker secret.");
