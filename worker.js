@@ -3165,13 +3165,12 @@ async function workerShopeeRefresh(env,db,shopId) {
   const cfg=workerShopeeConfig(env),shop=await db.collection("shopeeshops").findOne({shopId:String(shopId)});
   if(!shop||!shop.refreshToken)throw new Error("Không tìm thấy shop hoặc refresh token.");
   const path="/api/v2/auth/access_token/get",ts=Math.floor(Date.now()/1000),sign=await workerShopeeSign(cfg.partnerId+path+ts,cfg.partnerKey);
-  // Shopee common authentication parameters belong in the query string.
-  // Only shop_id and refresh_token are sent in the JSON body for this endpoint.
+  // Shopee requires partner_id in the query string and in the refresh-token JSON body.
   const url=new URL(cfg.baseUrl+path);
   url.searchParams.set("partner_id",cfg.partnerId);
   url.searchParams.set("timestamp",String(ts));
   url.searchParams.set("sign",sign);
-  const response=await fetch(url.toString(),{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({shop_id:Number(shop.shopId),refresh_token:shop.refreshToken}),signal:AbortSignal.timeout(30000)});
+  const response=await fetch(url.toString(),{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({partner_id:Number(cfg.partnerId),shop_id:Number(shop.shopId),refresh_token:shop.refreshToken}),signal:AbortSignal.timeout(30000)});
   const data=await response.json().catch(()=>({}));
   if(!response.ok||data.error||data.access_token===undefined){
     const requestId=String(data.request_id||data.requestId||"");
