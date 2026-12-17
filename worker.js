@@ -3110,7 +3110,7 @@ async function handleUserMutations(request,env,db,headers,url) {
 
 async function workerShopeeFetch(env, targetUrl, init = {}) {
  const proxyUrl=String(env.SHOPEE_EGRESS_PROXY_URL||"").trim();
- if(!proxyUrl) return fetch(targetUrl,init);
+ if(!proxyUrl) throw new Error("Thiếu SHOPEE_EGRESS_PROXY_URL trên Worker đang thực thi; đã chặn gọi Shopee trực tiếp để tránh lỗi IP whitelist.");
  const proxyToken=String(env.SHOPEE_EGRESS_PROXY_TOKEN||"").trim();
  if(!proxyToken) throw new Error("Đã cấu hình SHOPEE_EGRESS_PROXY_URL nhưng thiếu SHOPEE_EGRESS_PROXY_TOKEN.");
  const target=new URL(String(targetUrl));
