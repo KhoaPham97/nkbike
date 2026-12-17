@@ -1932,6 +1932,91 @@ async function handleShopeeChat(request,env,db,headers,url){
 }
 
 
+
+async function handleShopeeInventory(request,env,db,headers,url,client) {
+ const auth=await requireAdmin(request,env,db.collection("users"));if(auth.error)return auth.error;
+ const path=pathname(url),q=url.searchParams,body=await request.json().catch(()=>({})),tx=db.collection("shopeestocktransactions");
+ if(path==="/api/shopee/inventory/transactions"&&request.method==="GET"){
+  const shopId=String(q.get("shopId")||"").trim();if(!shopId)return json({success:false,message:"Thiếu shopId"},400,headers);
+  const page=Math.max(1,Number(q.get("page"))||1),limit=Math.min(100,Math.max(1,Number(q.get("limit"))||20)),filter={shopId};
+  if(q.get("orderSn"))filter.orderSn=String(q.get("orderSn")).trim();if(q.get("returnSn"))filter.returnSn=String(q.get("returnSn")).trim();
+  const [data,total]=await Promise.all([tx.find(filter).sort({createdAt:-1,_id:-1}).skip((page-1)*limit).limit(limit).toArray(),tx.countDocuments(filter)]);
+  return json({success:true,data,pagination:{page,limit,total,totalPages:Math.ceil(total/limit)}},200,headers);
+ }
+ const exp=path.match(/^\/api\/shopee\/inventory\/orders\/([^/]+)\/export$/);
+ if(exp&&request.method==="POST"){
+  const shopId=String(body.shopId||"").trim(),orderSn=decodeURIComponent(exp[1]),itemKey=String(body.itemKey||""),productId=String(body.productId||""),variantCode=String(body.variantCode||""),requestId=String(body.requestId||""),qty=Number(body.qty),note=String(body.note||"");
+  if(!shopId||!itemKey||!productId||!variantCode||requestId.length<8||requestId.length>100||!ObjectId.isValid(productId)||!Number.isInteger(qty)||qty<=0)return json({success:false,message:"Thông tin xuất kho không hợp lệ"},400,headers);
+  const key="SHOPEE:ORDER:"+shopId+":"+orderSn+":"+itemKey+":"+requestId,session=client.startSession();let result;
+  try{await session.withTransaction(async()=>{
+   const old=await tx.findOne({idempotencyKey:key},{session});if(old){result={alreadyProcessed:true,transaction:old};return;}
+   const order=await db.collection("shopeeorders").findOne({shopId,orderSn},{session});if(!order)throw new Error("Không tìm thấy đơn Shopee");
+   if(["CANCELLED","IN_CANCEL"].includes(String(order.orderStatus||"").toUpperCase()))throw new Error("Đơn đã hủy hoặc đang chờ hủy");
+   const items=order.items||[],item=items.find(x=>String(x.itemId)+"_"+String(x.modelId||"0")===itemKey);if(!item)throw new Error("Không tìm thấy sản phẩm trong đơn");
+   if(item.mappingStatus!=="mapped"||String(item.productId)!==productId||String(item.variantCode)!==variantCode)throw new Error("SKU mapping không khớp dòng đơn");
+   const mapping=await db.collection("shopeeskumappings").findOne({shopId,itemId:String(item.itemId),modelId:String(item.modelId||"0"),isActive:true},{session});if(!mapping||String(mapping.productId)!==productId||String(mapping.variantCode)!==variantCode)throw new Error("Không có mapping SKU đang hoạt động phù hợp");
+   const multiplier=Math.max(1,Number(item.quantityMultiplier||mapping.quantityMultiplier||1)),ordered=Number(item.quantity||0)*multiplier,deducted=Number(item.deductedQty||0),remaining=ordered-deducted;
+   if(!Number.isInteger(multiplier)||!Number.isInteger(ordered)||qty>remaining||remaining<=0)throw new Error("Số lượng xuất vượt số lượng còn phải xuất: "+Math.max(0,remaining));
+   const pid=new ObjectId(productId),product=await db.collection("products").findOne({_id:pid},{session});if(!product)throw new Error("Không tìm thấy sản phẩm kho");
+   const variants=product.variants||[],vi=variants.findIndex(v=>String(v.variantCode||v.code||v.sku||"")===variantCode);if(vi<0)throw new Error("Không tìm thấy biến thể kho");
+   const variant=variants[vi],variantName=String(variant.variantName||variant.name||variant.title||""),current=Number(variant.qty||0);if(current<qty)throw new Error("Không đủ tồn kho");
+   const batches=await db.collection("inventorybatches").find({productId:pid,variantCode,isActive:true,remainingQty:{$gt:0}},{session}).sort({importDate:1,createdAt:1,_id:1}).toArray();
+   if(batches.reduce((n,b)=>n+Number(b.remainingQty||0),0)<qty)throw new Error("Tổng tồn lô không đủ xuất FIFO");
+   let left=qty,before=current;const allocations=[];
+   for(const b of batches){if(left<=0)break;const available=Number(b.remainingQty||0),take=Math.min(available,left),after=available-take;if(!take)continue;
+    const changed=await db.collection("inventorybatches").updateOne({_id:b._id,remainingQty:available},{$set:{remainingQty:after,isActive:after>0,updatedAt:new Date()}},{session});if(!changed.matchedCount)throw new Error("Lô FIFO vừa thay đổi, vui lòng thử lại");
+    allocations.push({productId:pid,variantCode,variantName,batchId:b._id,batchCode:b.batchCode,qty:take,unitCost:Number(b.unitCost||variant.unitCost||0)});
+    await db.collection("inventoryhistories").insertOne({type:"export",referenceType:"ShopeeOrder",referenceId:order._id,referenceCode:orderSn,productId:pid,productTitle:product.title||"",productCode:product.code||"",variantName,variantCode,batchId:b._id,batchCode:b.batchCode||"",unitCost:Number(b.unitCost||variant.unitCost||0),qty:-take,beforeQty:before,afterQty:before-take,note:note||"Xuất kho đơn Shopee "+orderSn,createdBy:auth.user._id||null,created_at:new Date()},{session});
+    before-=take;left-=take;
+   }
+   if(left)throw new Error("Không thể phân bổ đủ số lượng FIFO");
+   variants[vi].qty=current-qty;product.qty=variants.reduce((n,v)=>n+Number(v.qty||0),0);await db.collection("products").updateOne({_id:pid},{$set:{variants,qty:product.qty,updated_at:new Date()}},{session});
+   item.quantityMultiplier=multiplier;item.deductedQty=deducted+qty;
+   const allMapped=items.every(x=>x.mappingStatus==="mapped"&&x.productId&&x.variantCode),allDone=items.every(x=>Number(x.deductedQty||0)>=Number(x.quantity||0)*Math.max(1,Number(x.quantityMultiplier||1))),sum=items.reduce((n,x)=>n+Number(x.deductedQty||0),0),stockStatus=allMapped&&allDone?"deducted":sum>0?"partially_deducted":allMapped?"ready":"unmapped";
+   await db.collection("shopeeorders").updateOne({_id:order._id},{$set:{items,stockStatus,stockDeducted:stockStatus==="deducted",...(stockStatus==="deducted"&&!order.stockDeductedAt?{stockDeductedAt:new Date(),stockDeductedBy:auth.user._id||null}:{}),updatedAt:new Date()}},{session});
+   const doc={idempotencyKey:key,shopId,kind:"order_export",orderSn,itemKey,allocations,totalQty:qty,status:"completed",note,createdBy:auth.user._id||null,createdAt:new Date(),updatedAt:new Date()},ins=await tx.insertOne(doc,{session});
+   result={alreadyProcessed:false,transaction:{...doc,_id:ins.insertedId},orderStockStatus:stockStatus,orderedStockQty:ordered,deductedQty:item.deductedQty,remainingOrderQty:ordered-item.deductedQty,remainingQty:variants[vi].qty};
+  });return json({success:true,message:result?.alreadyProcessed?"Giao dịch này đã được xử lý trước đó":"Đã xuất kho thành công",data:result},200,headers);
+  }catch(e){return json({success:false,message:e.message||"Không thể xuất kho"},e.code===11000?409:400,headers);}finally{await session.endSession();}
+ }
+ const recv=path.match(/^\/api\/shopee\/inventory\/returns\/([^/]+)\/receive$/);
+ if(recv&&request.method==="POST"){
+  const shopId=String(body.shopId||"").trim(),returnSn=decodeURIComponent(recv[1]),itemKey=String(body.itemKey||""),requestId=String(body.requestId||""),received=Number(body.receivedQty),good=Number(body.goodQty),damaged=Number(body.damagedQty),note=String(body.note||"");
+  if(!shopId||!itemKey||requestId.length<8||requestId.length>100||!Number.isInteger(received)||!Number.isInteger(good)||!Number.isInteger(damaged)||received<=0||good<0||damaged<0||good+damaged!==received)return json({success:false,message:"Thông tin nhận hàng hoàn không hợp lệ"},400,headers);
+  const key="SHOPEE:RETURN:"+shopId+":"+returnSn+":"+itemKey+":"+requestId,session=client.startSession();let result;
+  try{await session.withTransaction(async()=>{
+   const old=await tx.findOne({idempotencyKey:key},{session});if(old){result={alreadyProcessed:true,transaction:old};return;}
+   const ret=await db.collection("shopeereturns").findOne({shopId,returnSn},{session});if(!ret)throw new Error("Không tìm thấy phiếu trả hàng");if(ret.warehouseStatus==="closed")throw new Error("Phiếu hoàn đã đóng");
+   const returnItems=ret.items||[],item=returnItems.find(x=>String(x.itemId)+"_"+String(x.modelId||"0")===itemKey);if(!item)throw new Error("Không tìm thấy sản phẩm trong phiếu hoàn");
+   const requested=Number(item.requestedQty||0),oldReceived=Number(item.receivedQty||0);if(!Number.isInteger(requested)||requested<=0||oldReceived+received>requested)throw new Error("Số lượng nhận vượt số lượng yêu cầu hoàn");
+   const order=await db.collection("shopeeorders").findOne({shopId,orderSn:String(ret.orderSn||"")},{session});if(!order)throw new Error("Không tìm thấy đơn gốc");
+   const orderItems=order.items||[],orderItem=orderItems.find(x=>String(x.itemId)+"_"+String(x.modelId||"0")===String(item.orderItemKey||itemKey));if(!orderItem)throw new Error("Không tìm thấy dòng hàng trong đơn gốc");
+   if(Number(orderItem.returnedQty||0)+received>Number(orderItem.deductedQty||0))throw new Error("Số lượng hoàn vượt số lượng đã xuất");
+   let batch=null,allocations=[],remainingQty=null;
+   if(good>0){
+    if(item.mappingStatus!=="mapped"||!item.productId||!item.variantCode||String(item.productId)!==String(orderItem.productId)||String(item.variantCode)!==String(orderItem.variantCode)||!ObjectId.isValid(String(item.productId)))throw new Error("SKU hoàn chưa ánh xạ đúng với đơn gốc");
+    const pid=new ObjectId(String(item.productId)),product=await db.collection("products").findOne({_id:pid},{session});if(!product)throw new Error("Không tìm thấy sản phẩm kho");
+    const variants=product.variants||[],vi=variants.findIndex(v=>String(v.variantCode||v.code||v.sku||"")===String(item.variantCode));if(vi<0)throw new Error("Không tìm thấy biến thể kho");
+    const variant=variants[vi],before=Number(variant.qty||0),after=before+good,batchCode="SHOPEE-RETURN-"+new ObjectId().toString(),unitCost=Number(variant.unitCost||0);
+    const bdoc={batchCode,productId:pid,productTitle:product.title||"",productCode:product.code||"",variantName:variant.variantName||variant.name||"",variantCode:String(item.variantCode),importDate:new Date(),importQty:good,remainingQty:good,reservedQty:0,unitCost,source:"RETURN",sourceConfidence:"high",note:note||"Nhập hàng tốt hoàn Shopee "+returnSn,isActive:true,createdAt:new Date(),updatedAt:new Date()},bi=await db.collection("inventorybatches").insertOne(bdoc,{session});batch={...bdoc,_id:bi.insertedId};
+    variants[vi].qty=after;product.qty=variants.reduce((n,v)=>n+Number(v.qty||0),0);await db.collection("products").updateOne({_id:pid},{$set:{variants,qty:product.qty,updated_at:new Date()}},{session});
+    await db.collection("inventoryhistories").insertOne({type:"import",referenceType:"ShopeeReturn",referenceId:ret._id,referenceCode:returnSn,productId:pid,productTitle:product.title||"",productCode:product.code||"",variantName:variant.variantName||variant.name||"",variantCode:String(item.variantCode),batchId:batch._id,batchCode,unitCost,qty:good,beforeQty:before,afterQty:after,note:note||"Nhập lại hàng tốt hoàn Shopee "+returnSn,createdBy:auth.user._id||null,created_at:new Date()},{session});
+    allocations.push({productId:pid,variantCode:item.variantCode,variantName:variant.variantName||variant.name||"",batchId:batch._id,batchCode,qty:good,unitCost,beforeQty:before,afterQty:after});remainingQty=after;
+   }
+   item.receivedQty=oldReceived+received;item.goodQty=Number(item.goodQty||0)+good;item.damagedQty=Number(item.damagedQty||0)+damaged;item.restockedQty=Number(item.restockedQty||0)+good;orderItem.returnedQty=Number(orderItem.returnedQty||0)+received;
+   await db.collection("shopeeorders").updateOne({_id:order._id},{$set:{items:orderItems,updatedAt:new Date()}},{session});
+   const allReceived=returnItems.every(x=>Number(x.receivedQty||0)>=Number(x.requestedQty||0)),allInspected=returnItems.every(x=>Number(x.goodQty||0)+Number(x.damagedQty||0)===Number(x.receivedQty||0)),allRestocked=returnItems.every(x=>Number(x.restockedQty||0)>=Number(x.goodQty||0));
+   ret.warehouseStatus=allReceived&&allInspected&&allRestocked?"restocked":returnItems.some(x=>Number(x.restockedQty||0)>0)?"partially_restocked":"received";ret.receivedAt=ret.receivedAt||new Date();ret.receivedBy=ret.receivedBy||auth.user._id||null;ret.inspectedAt=ret.inspectedAt||new Date();ret.inspectedBy=ret.inspectedBy||auth.user._id||null;
+   await db.collection("shopeereturns").updateOne({_id:ret._id},{$set:{items:returnItems,warehouseStatus:ret.warehouseStatus,receivedAt:ret.receivedAt,receivedBy:ret.receivedBy,inspectedAt:ret.inspectedAt,inspectedBy:ret.inspectedBy,updatedAt:new Date()}},{session});
+   const doc={idempotencyKey:key,shopId,kind:good>0?"return_import":"return_adjustment",returnSn,orderSn:String(ret.orderSn||""),itemKey,allocations,totalQty:good,status:"completed",note:note||"Nhận "+received+", tốt "+good+", hỏng "+damaged,createdBy:auth.user._id||null,createdAt:new Date(),updatedAt:new Date()},ins=await tx.insertOne(doc,{session});
+   result={alreadyProcessed:false,transaction:{...doc,_id:ins.insertedId},batch,orderSn:order.orderSn,returnSn,receivedQty:received,goodQty:good,damagedQty:damaged,returnedQty:orderItem.returnedQty,remainingQty};
+  });return json({success:true,message:result?.alreadyProcessed?"Lần nhận hàng này đã được xử lý trước đó":"Đã ghi nhận hàng hoàn",data:result},200,headers);
+  }catch(e){return json({success:false,message:e.message||"Không thể ghi nhận hàng hoàn"},e.code===11000?409:400,headers);}finally{await session.endSession();}
+ }
+ return json({success:false,message:"Shopee inventory route không được hỗ trợ",path},404,headers);
+}
+
+
 async function handleShopeeReturns(request,env,db,headers,url,client){
  const auth=await requireAdmin(request,env,db.collection("users"));if(auth.error)return auth.error;const path=pathname(url),q=url.searchParams,body=await request.json().catch(()=>({})),shopId=String(body.shopId||q.get("shopId")||"").trim(),col=db.collection("shopeereturns");if(!shopId)return json({success:false,message:"Vui lòng chọn shop Shopee."},400,headers);
  if(path==="/api/shopee/returns"&&request.method==="GET"){const page=Math.max(1,Number(q.get("page"))||1),limit=Math.min(100,Math.max(1,Number(q.get("limit"))||20)),filter={shopId},keyword=String(q.get("keyword")||"").trim();if(keyword)filter.$or=[{returnSn:{$regex:workerEscapeRegex(keyword),$options:"i"}},{orderSn:{$regex:workerEscapeRegex(keyword),$options:"i"}}];if(q.get("warehouseStatus")&&q.get("warehouseStatus")!=="all")filter.warehouseStatus=String(q.get("warehouseStatus"));if(q.get("returnType")&&q.get("returnType")!=="all")filter.requestType=String(q.get("returnType"));const [data,total]=await Promise.all([col.find(filter).sort({updateTime:-1,updatedAt:-1}).skip((page-1)*limit).limit(limit).toArray(),col.countDocuments(filter)]);return json({success:true,data,pagination:{page,limit,total,totalPages:Math.ceil(total/limit)},total},200,headers);}
@@ -1966,11 +2051,21 @@ async function handleShopeeReturns(request,env,db,headers,url,client){
  }
 
  if(path==="/api/shopee/chat/review-tasks"&&request.method==="GET"){
-  const since=new Date(Date.now()-3*86400000),[orders,reviews,conversations]=await Promise.all([db.collection("shopeeorders").find({shopId,createTime:{$gte:since},orderStatus:{$nin:["CANCELLED","IN_CANCELLED"]}}).sort({createTime:-1}).limit(100).toArray(),db.collection("shopeereviews").find({shopId,createdAt:{$gte:since}}).sort({createdAt:-1}).limit(100).toArray(),db.collection("shopeechatconversations").find({shopId}).toArray()]),byBuyerId=new Map(conversations.filter(x=>x.buyerId).map(x=>[String(x.buyerId),x])),byBuyerName=new Map(conversations.filter(x=>x.buyerName).map(x=>[String(x.buyerName).toLowerCase(),x]));for(const order of orders){const buyerName=String(order.buyerUsername||"Khách Shopee"),buyerId=String(order.buyerUserId||order.rawData?.buyer_user_id||""),conversation=byBuyerId.get(buyerId)||byBuyerName.get(buyerName.toLowerCase()),eventKey=shopId+":new_order:"+order.orderSn;await db.collection("shopeechatreviewtasks").updateOne({eventKey},{$setOnInsert:{shopId,eventKey,eventType:"new_order",referenceId:order.orderSn,buyerName,buyerId,conversationId:conversation?.conversationId||"",messageText:"Xin chào, Nhật Khang Bike đã nhận được đơn "+order.orderSn+". Vui lòng kiểm tra thông tin đơn hàng, shop sẽ sắp xếp gửi sớm nhất.",status:"pending",createdAt:new Date()}},{upsert:true});if(String(order.orderStatus).toUpperCase()==="SHIPPED"){const tracking=String(order.rawData?.tracking_number||order.rawData?.package_list?.[0]?.tracking_number||"");if(tracking)await db.collection("shopeechatreviewtasks").updateOne({eventKey:shopId+":shipped:"+order.orderSn},{$setOnInsert:{shopId,eventKey:shopId+":shipped:"+order.orderSn,eventType:"shipped",referenceId:order.orderSn,buyerName,buyerId,conversationId:conversation?.conversationId||"",messageText:"Đơn "+order.orderSn+" đã gửi đi, mã vận đơn "+tracking+". Khi nhận hàng vui lòng kiểm tra và quay video mở hộp.",status:"pending",createdAt:new Date()}},{upsert:true});}}
-  for(const review of reviews){const buyerName=String(review.customerUsername||review.customerName||"Quý khách"),conversation=byBuyerName.get(buyerName.toLowerCase()),commentId=String(review.commentId||review.comment_id||"");if(!commentId)continue;const eventKey=shopId+":review:"+commentId;await db.collection("shopeechatreviewtasks").updateOne({eventKey},{$setOnInsert:{shopId,eventKey,eventType:"review",referenceId:commentId,buyerName,buyerId:conversation?.buyerId||"",conversationId:conversation?.conversationId||"",messageText:"Cảm ơn quý khách đã đánh giá Nhật Khang Bike. Shop sẽ tiếp tục cải thiện sản phẩm và dịch vụ, mong quý khách ghé thăm shop lần sau.",status:"pending",createdAt:new Date()}},{upsert:true});}
-  const tasks=await db.collection("shopeechatreviewtasks").find({shopId,status:"pending"}).sort({createdAt:-1}).limit(200).toArray();return json({success:true,tasks,total:tasks.length,note:"Nhiệm vụ chỉ tạo nháp để nhân viên kiểm tra, không tự gửi tin nhắn."},200,headers);
+  // Migrate legacy Worker task rows into the collection declared by the Mongoose model.
+  const legacyTasks = await db.collection("shopeechatreviewtasks").find({ shopId }).limit(500).toArray();
+  for (const legacy of legacyTasks) {
+    const { _id, ...legacyData } = legacy;
+    await db.collection("shopee_chat_review_tasks").updateOne(
+      { eventKey: legacy.eventKey },
+      { $setOnInsert: { ...legacyData, _id, updatedAt: legacy.updatedAt || legacy.createdAt || new Date() } },
+      { upsert: true },
+    );
+  }
+  const since=new Date(Date.now()-3*86400000),[orders,reviews,conversations]=await Promise.all([db.collection("shopeeorders").find({shopId,createTime:{$gte:since},orderStatus:{$nin:["CANCELLED","IN_CANCELLED"]}}).sort({createTime:-1}).limit(100).toArray(),db.collection("shopeereviews").find({shopId,createdAt:{$gte:since}}).sort({createdAt:-1}).limit(100).toArray(),db.collection("shopeechatconversations").find({shopId}).toArray()]),byBuyerId=new Map(conversations.filter(x=>x.buyerId).map(x=>[String(x.buyerId),x])),byBuyerName=new Map(conversations.filter(x=>x.buyerName).map(x=>[String(x.buyerName).toLowerCase(),x]));for(const order of orders){const buyerName=String(order.buyerUsername||"Khách Shopee"),buyerId=String(order.buyerUserId||order.rawData?.buyer_user_id||""),conversation=byBuyerId.get(buyerId)||byBuyerName.get(buyerName.toLowerCase()),eventKey=shopId+":new_order:"+order.orderSn;await db.collection("shopee_chat_review_tasks").updateOne({eventKey},{$setOnInsert:{shopId,eventKey,eventType:"new_order",referenceId:order.orderSn,buyerName,buyerId,conversationId:conversation?.conversationId||"",messageText:"Xin chào, Nhật Khang Bike đã nhận được đơn "+order.orderSn+". Vui lòng kiểm tra thông tin đơn hàng, shop sẽ sắp xếp gửi sớm nhất.",status:"pending",createdAt:new Date()}},{upsert:true});if(String(order.orderStatus).toUpperCase()==="SHIPPED"){const tracking=String(order.rawData?.tracking_number||order.rawData?.package_list?.[0]?.tracking_number||"");if(tracking)await db.collection("shopee_chat_review_tasks").updateOne({eventKey:shopId+":shipped:"+order.orderSn},{$setOnInsert:{shopId,eventKey:shopId+":shipped:"+order.orderSn,eventType:"shipped",referenceId:order.orderSn,buyerName,buyerId,conversationId:conversation?.conversationId||"",messageText:"Đơn "+order.orderSn+" đã gửi đi, mã vận đơn "+tracking+". Khi nhận hàng vui lòng kiểm tra và quay video mở hộp.",status:"pending",createdAt:new Date()}},{upsert:true});}}
+  for(const review of reviews){const buyerName=String(review.customerUsername||review.customerName||"Quý khách"),conversation=byBuyerName.get(buyerName.toLowerCase()),commentId=String(review.commentId||review.comment_id||"");if(!commentId)continue;const eventKey=shopId+":review:"+commentId;await db.collection("shopee_chat_review_tasks").updateOne({eventKey},{$setOnInsert:{shopId,eventKey,eventType:"review",referenceId:commentId,buyerName,buyerId:conversation?.buyerId||"",conversationId:conversation?.conversationId||"",messageText:"Cảm ơn quý khách đã đánh giá Nhật Khang Bike. Shop sẽ tiếp tục cải thiện sản phẩm và dịch vụ, mong quý khách ghé thăm shop lần sau.",status:"pending",createdAt:new Date()}},{upsert:true});}
+  const tasks=await db.collection("shopee_chat_review_tasks").find({shopId,status:"pending"}).sort({createdAt:-1}).limit(200).toArray();return json({success:true,tasks,total:tasks.length,note:"Nhiệm vụ chỉ tạo nháp để nhân viên kiểm tra, không tự gửi tin nhắn."},200,headers);
  }
- const taskUpdate=path.match(/^\/api\/shopee\/chat\/review-tasks\/([^/]+)$/);if(taskUpdate&&request.method==="PATCH"){if(!ObjectId.isValid(taskUpdate[1]))return json({success:false,message:"ID task không hợp lệ."},400,headers);const status=String(body.status||"").toLowerCase();if(!["pending","sent","dismissed"].includes(status))return json({success:false,message:"status phải pending/sent/dismissed."},400,headers);const r=await db.collection("shopeechatreviewtasks").findOneAndUpdate({_id:new ObjectId(taskUpdate[1]),shopId},{$set:{status,updatedAt:new Date(),note:String(body.note||"")}},{returnDocument:"after"});return r?json({success:true,task:r},200,headers):json({success:false,message:"Không tìm thấy task thuộc shop."},404,headers);}
+ const taskUpdate=path.match(/^\/api\/shopee\/chat\/review-tasks\/([^/]+)$/);if(taskUpdate&&request.method==="PATCH"){if(!ObjectId.isValid(taskUpdate[1]))return json({success:false,message:"ID task không hợp lệ."},400,headers);const status=String(body.status||"").toLowerCase();if(!["pending","sent","dismissed"].includes(status))return json({success:false,message:"status phải pending/sent/dismissed."},400,headers);const r=await db.collection("shopee_chat_review_tasks").findOneAndUpdate({_id:new ObjectId(taskUpdate[1]),shopId},{$set:{status,updatedAt:new Date(),note:String(body.note||"")}},{returnDocument:"after"});return r?json({success:true,task:r},200,headers):json({success:false,message:"Không tìm thấy task thuộc shop."},404,headers);}
 
  return json({success:false,error:"API_NOT_MIGRATED",path},501,headers);
 }
@@ -2926,8 +3021,8 @@ async function handleShopeeCoreWrites(request,env,db,headers,url) {
   const filtered=keyword?data.filter(x=>x.itemName.toLowerCase().includes(keyword)||x.itemSku.toLowerCase().includes(keyword)||x.itemId.includes(keyword)):data;
   return json({success:true,source:"shopee_live",data:filtered,pagination:{page,pageSize,total:Number(response.total||data.length),totalPages:Math.ceil(Number(response.total||data.length)/pageSize),hasMore:Boolean(response.has_next_page),nextOffset:response.next_offset||""},requestId:list.request_id||null},200,headers);
  }
- const liveProduct=path.match(/^\/api\/shopee\/management\/products\/([^/]+)$/);
- if(liveProduct&&request.method==="GET"){
+ const liveProduct=path.match(/^\/api\/shopee\/management\/products\/([^/]+)(?:\/(prices|stock))?$/);
+ if(liveProduct&&!liveProduct[2]&&request.method==="GET"){
   const shopId=String(q.get("shopId")||q.get("shop_id")||"").trim();if(!shopId)return json({success:false,message:"Vui lòng chọn shop Shopee."},400,headers);
   let shop=await db.collection("shopeeshops").findOne({shopId});if(!shop)return json({success:false,message:"Không tìm thấy shop."},404,headers);if(!shop.accessTokenExpiresAt||new Date(shop.accessTokenExpiresAt).getTime()<Date.now()+60000)shop=await workerShopeeRefresh(env,db,shopId);
   const data=await workerShopeeShopCall(env,shop,"/api/v2/product/get_item_base_info","GET",{item_id_list:liveProduct[1],response_optional_fields:"item_sku,price_info,stock_info_v2,model,has_model,category_id,image,description,weight,dimension"});
@@ -3112,6 +3207,12 @@ async function handleShopeeCoreWrites(request,env,db,headers,url) {
   const variant=(product.variants||[]).find(v=>String(v.variantCode||v.code||v.sku||"").toUpperCase()===variantCode.toUpperCase());if(!variant)return json({success:false,message:"Không tìm thấy biến thể theo variantCode."},400,headers);
   const filter={shopId,itemId,modelId},now=new Date(),doc={...body,...filter,productId:new ObjectId(productId),variantCode:String(variant.variantCode||variant.code||variant.sku),variantName:String(variant.name||variant.variantName||variant.title||""),quantityMultiplier:Math.max(1,Number(body.quantityMultiplier)||1),isActive:body.isActive!==false,allowStockDeduction:Boolean(body.allowStockDeduction),updatedAt:now};
   const r=await db.collection("shopeeskumappings").findOneAndUpdate(filter,{$set:doc,$setOnInsert:{createdAt:now}},{upsert:true,returnDocument:"after"});return json({success:true,data:r},200,headers);
+ }
+ const mappingDisable=path.match(/^\/api\/shopee\/management\/sku-mappings\/([^/]+)\/disable$/);
+ if(mappingDisable&&request.method==="PATCH"){
+  if(!ObjectId.isValid(mappingDisable[1]))return json({success:false,message:"ID ánh xạ không hợp lệ."},400,headers);
+  const result=await db.collection("shopeeskumappings").findOneAndUpdate({_id:new ObjectId(mappingDisable[1])},{$set:{isActive:false,updatedAt:new Date()}},{returnDocument:"after"});
+  return result?json({success:true,message:"Đã tắt ánh xạ SKU.",data:result},200,headers):json({success:false,message:"Không tìm thấy ánh xạ SKU."},404,headers);
  }
  const mappingId=path.match(/^\/api\/shopee\/management\/sku-mappings\/([^/]+)$/);
  if(mappingId&&["PUT","PATCH","DELETE"].includes(request.method)){
@@ -3708,10 +3809,12 @@ export default {
         return json({ success: true, worker: "nkbike-api-staging", timezone: "UTC", vietnamTimezone: "Asia/Ho_Chi_Minh", jobs: jobs.map(job => ({ enabled: true, ...job, latest: latest.get(job.id) || null })), recentRuns: runs.slice(0, 50), checkedAt: new Date() }, 200, headers);
       }
       if (path === "/api/shopee/callback" && request.method === "GET") return await workerShopeeCallback(request,env,db,headers,url);
+      if (path === "/api/shopee/chat/review-tasks" || /^\/api\/shopee\/chat\/review-tasks\/[^/]+$/.test(path)) return await handleShopeeReturns(request,env,db,headers,url,client);
+      if (path.startsWith("/api/shopee/inventory/")) return await handleShopeeInventory(request,env,db,headers,url,client);
       if (path.startsWith("/api/shopee/chat/")) return await handleShopeeChat(request,env,db,headers,url);
       if (["/api/shopee/reviews","/api/shopee/reviews/all","/api/shopee/reviews/auto-reply/history"].includes(path) && request.method === "GET") return await handleShopeeCoreWrites(request,env,db,headers,url);
       if (path.startsWith("/api/shopee/returns/") || path === "/api/shopee/returns") return await handleShopeeReturns(request,env,db,headers,url,client);
-      if (path.startsWith("/api/shopee/management/") || path.startsWith("/api/shopee/reviews/") || path.startsWith("/api/shopee/sync-runs/") || (path === "/api/shopee/shops" && request.method === "GET")) {
+      if ((path.startsWith("/api/shopee/management/") && !path.startsWith("/api/shopee/management/products")) || path.startsWith("/api/shopee/reviews/") || path.startsWith("/api/shopee/sync-runs/") || (path === "/api/shopee/shops" && request.method === "GET")) {
         if (request.method === "GET") return await handleShopeeReadManagement(request, env, db, headers, url);
       }
       if (/^\/api\/shopee\/orders\/[^/]+\/stock\/(preview|reserve|deduct|release)$/.test(path) && request.method === "POST") return await handleShopeeStockActions(request,env,db,headers,url,client);
