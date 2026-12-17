@@ -10,7 +10,7 @@ on:
       - "package-lock.json"
       - ".github/workflows/worker-check.yml"
   push:
-    branches: [cloudflare-standalone-migration, feat/worker-users-products-read, feat/merge-worker-cron-after-api, feat/worker-customers-vehicles-read, feat/worker-inventory-read-apis, feat/worker-api-batch-next, feat/worker-remaining-api-migration, feat/worker-sku-analytics-api, feat/worker-order-outcome-analytics, feat/worker-shopee-read-management, feat/worker-shopee-stock-read-apis, feat/worker-shopee-order-read-apis, feat/worker-shopee-returns-stock-sync-reads, feat/worker-tiktok-read-apis, feat/worker-tiktok-mapping-write, feat/worker-product-crud, fix/worker-page-limit-build, feat/worker-cost-management-writes, feat/worker-order-read-apis, feat/worker-best-selling-products, feat/worker-order-create-stock-reservation]
+    branches: [cloudflare-standalone-migration, feat/worker-users-products-read, feat/merge-worker-cron-after-api, feat/worker-customers-vehicles-read, feat/worker-inventory-read-apis, feat/worker-api-batch-next, feat/worker-remaining-api-migration, feat/worker-sku-analytics-api, feat/worker-order-outcome-analytics, feat/worker-shopee-read-management, feat/worker-shopee-stock-read-apis, feat/worker-shopee-order-read-apis, feat/worker-shopee-returns-stock-sync-reads, feat/worker-tiktok-read-apis, feat/worker-tiktok-mapping-write, feat/worker-product-crud, fix/worker-page-limit-build, feat/worker-cost-management-writes, feat/worker-order-read-apis, feat/worker-best-selling-products, feat/worker-order-create-stock-reservation, feat/worker-order-lifecycle]
 
 permissions:
   contents: read
