@@ -9,5 +9,9 @@
   },
   "compatibility_flags": [
     "nodejs_compat"
-  ]
+  ],
+  "vars": {
+    "SHOPEE_ENV": "production",
+    "SHOPEE_API_BASE_URL": "https://partner.shopeemobile.com"
+  }
 }
