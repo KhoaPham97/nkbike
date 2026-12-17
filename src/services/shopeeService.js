@@ -17,18 +17,13 @@ function getShopeeConfig() {
     );
   }
 
-  const environment = String(process.env.SHOPEE_ENV || "sandbox").toLowerCase();
-
-  const defaultBaseUrl =
-    environment === "production" || environment === "live"
-      ? "https://partner.shopeemobile.com"
-      : "https://partner.test-stable.shopeemobile.com";
+  const defaultBaseUrl = "https://partner.shopeemobile.com";
 
   return {
     partnerId: Number(partnerId),
     partnerKey: String(partnerKey),
 
-    baseUrl: (process.env.SHOPEE_API_BASE_URL || defaultBaseUrl).replace(
+    baseUrl: defaultBaseUrl.replace(
       /\/+$/,
       "",
     ),
