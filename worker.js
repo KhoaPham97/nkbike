@@ -3208,6 +3208,12 @@ async function handleShopeeCoreWrites(request,env,db,headers,url) {
   const filter={shopId,itemId,modelId},now=new Date(),doc={...body,...filter,productId:new ObjectId(productId),variantCode:String(variant.variantCode||variant.code||variant.sku),variantName:String(variant.name||variant.variantName||variant.title||""),quantityMultiplier:Math.max(1,Number(body.quantityMultiplier)||1),isActive:body.isActive!==false,allowStockDeduction:Boolean(body.allowStockDeduction),updatedAt:now};
   const r=await db.collection("shopeeskumappings").findOneAndUpdate(filter,{$set:doc,$setOnInsert:{createdAt:now}},{upsert:true,returnDocument:"after"});return json({success:true,data:r},200,headers);
  }
+ const mappingDisable=path.match(/^\/api\/shopee\/management\/sku-mappings\/([^/]+)\/disable$/);
+ if(mappingDisable&&request.method==="PATCH"){
+  if(!ObjectId.isValid(mappingDisable[1]))return json({success:false,message:"ID ánh xạ không hợp lệ."},400,headers);
+  const result=await db.collection("shopeeskumappings").findOneAndUpdate({_id:new ObjectId(mappingDisable[1])},{$set:{isActive:false,updatedAt:new Date()}},{returnDocument:"after"});
+  return result?json({success:true,message:"Đã tắt ánh xạ SKU.",data:result},200,headers):json({success:false,message:"Không tìm thấy ánh xạ SKU."},404,headers);
+ }
  const mappingId=path.match(/^\/api\/shopee\/management\/sku-mappings\/([^/]+)$/);
  if(mappingId&&["PUT","PATCH","DELETE"].includes(request.method)){
   if(!ObjectId.isValid(mappingId[1]))return json({success:false,message:"ID ánh xạ không hợp lệ."},400,headers);
