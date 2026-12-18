@@ -171,6 +171,9 @@ async function buildPreview({ shopId, itemIds, fields = DEFAULT_FIELDS }) {
       const detail = await productService.getShopeeProductDetail(normalizedShopId, itemId);
       row.productId = String(product._id);
       row.websiteTitle = text(product.title);
+      if (selectedFields.includes("title") && !row.websiteTitle) {
+        throw new Error("Sản phẩm website chưa có tên; không thể đồng bộ tiêu đề rỗng.");
+      }
       row.shopeeTitle = text(detail.itemName);
       row.websiteDescription = text(product.description || product.detail);
       row.shopeeDescription = text(detail.description);
@@ -280,7 +283,7 @@ async function applySync({ shopId, itemIds, fields = DEFAULT_FIELDS }) {
   }
 
   return {
-    success: itemResults.every((item) => item.status === "success"),
+    success: itemResults.every((item) => item.status === "success") && (!stock || (stock.success && !stock.skipped && Number(stock.failedCount || 0) === 0)),
     itemResults,
     stock,
     unsupportedFields: selectedFields.filter((field) => ["images", "brand", "attributes", "weight", "dimension"].includes(field)),
