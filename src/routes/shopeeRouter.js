@@ -347,6 +347,19 @@ router.get(
   shopeeProductManagementController.getProducts,
 );
 
+// Xem trước và thực thi đồng bộ dữ liệu website -> Shopee.
+router.post(
+  "/management/products/sync-preview",
+  ...adminAuth,
+  shopeeProductManagementController.previewWebsiteSync,
+);
+
+router.post(
+  "/management/products/sync",
+  ...adminAuth,
+  shopeeProductManagementController.applyWebsiteSync,
+);
+
 // Chi tiết sản phẩm và phân loại
 router.get(
   "/management/products/:itemId",
