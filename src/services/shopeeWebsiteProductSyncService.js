@@ -1,4 +1,3 @@
-const mongoose = require("mongoose");
 const { Product } = require("../models/products");
 const ShopeeSkuMapping = require("../models/ShopeeSkuMapping");
 const ShopeeShop = require("../models/ShopeeShop");
@@ -256,6 +255,7 @@ async function applySync({ shopId, itemIds, fields = DEFAULT_FIELDS }) {
             },
           });
           const payload = response?.response || response || {};
+          if (payload.error) throw new Error(payload.message || payload.error || "Shopee từ chối cập nhật phân loại.");
           if (payload.failure_list?.length) throw new Error(payload.failure_list[0].failed_reason || "Shopee từ chối cập nhật phân loại.");
           result.updates.push("classifications");
         } else if (plan?.status === "manual_review") {
