@@ -273,11 +273,14 @@ async function applySync({ shopId, itemIds, fields = DEFAULT_FIELDS }) {
   }
 
   let stock = null;
-  if (selectedFields.includes("stock")) {
+  const eligibleItemIds = preview.results
+    .filter((row) => row.status === "ready")
+    .map((row) => String(row.itemId));
+  if (selectedFields.includes("stock") && eligibleItemIds.length) {
     stock = await runShopeeStockSync({
       trigger: "manual_selected",
       shopId: String(shopId),
-      itemIds: itemIds.map(String),
+      itemIds: eligibleItemIds,
       onlyAllowedStockDeduction: true,
     });
   }
