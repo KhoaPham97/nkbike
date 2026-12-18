@@ -1,4 +1,5 @@
 const service = require("../services/shopeeProductManagementService");
+const websiteSyncService = require("../services/shopeeWebsiteProductSyncService");
 
 function getMessage(error) {
   return (
@@ -282,6 +283,45 @@ exports.updateProductStock = async (req, res) => {
       message: result.success
         ? "Cập nhật tồn kho Shopee thành công."
         : "Một số phân loại chưa cập nhật được tồn kho.",
+      data: result,
+    });
+  } catch (error) {
+    return sendError(res, error, 400);
+  }
+};
+
+
+// =====================================================
+// WEBSITE -> SHOPEE PRODUCT SYNC
+// POST /api/shopee/management/products/sync-preview
+// POST /api/shopee/management/products/sync
+// =====================================================
+
+exports.previewWebsiteSync = async (req, res) => {
+  try {
+    const shopId = getShopId(req);
+    const result = await websiteSyncService.buildPreview({
+      shopId,
+      itemIds: req.body?.itemIds,
+      fields: req.body?.fields,
+    });
+    return res.json({ success: true, data: result });
+  } catch (error) {
+    return sendError(res, error, 400);
+  }
+};
+
+exports.applyWebsiteSync = async (req, res) => {
+  try {
+    const shopId = getShopId(req);
+    const result = await websiteSyncService.applySync({
+      shopId,
+      itemIds: req.body?.itemIds,
+      fields: req.body?.fields,
+    });
+    return res.status(result.success ? 200 : 207).json({
+      success: result.success,
+      message: "Đã xử lý đồng bộ thông tin sản phẩm website lên Shopee.",
       data: result,
     });
   } catch (error) {
