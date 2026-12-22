@@ -275,7 +275,7 @@ async function handleShopeeCallback(query = {}) {
       value = value.shop_id ?? value.shopId ?? value.id;
     }
     const id = String(value ?? "").trim();
-    return /^\\d+$/.test(id) ? id : "";
+    return /^\d+$/.test(id) ? id : "";
   };
 
   const authorizedShopIds = Array.isArray(tokenData.shop_id_list)
