@@ -148,26 +148,29 @@ async function getShopeeAuthUrl() {
 // POST /api/v2/auth/token/get
 // =====================================================
 
-async function exchangeAuthorizationCode({ code, shopId }) {
+async function exchangeAuthorizationCode({ code, shopId, mainAccountId }) {
   const config = getShopeeConfig();
 
   const path = "/api/v2/auth/token/get";
   const timestamp = Math.floor(Date.now() / 1000);
+  const normalizedShopId = shopId ? String(shopId) : "";
+  const normalizedMainAccountId = mainAccountId ? String(mainAccountId) : "";
 
-  const baseString =
-    String(config.partnerId) +
-    path +
-    String(timestamp) +
-    String(code) +
-    String(shopId);
+  if (Boolean(normalizedShopId) === Boolean(normalizedMainAccountId)) {
+    throw new Error("Cần cung cấp chính xác một trong shop_id hoặc main_account_id.");
+  }
 
-  const sign = createSign(baseString, config.partnerKey);
-
+  // token/get là Public API: chữ ký chỉ gồm partner_id + path + timestamp.
+  // Shop account gửi shop_id; Main Account gửi main_account_id.
+  const sign = createPublicSign(path, timestamp, config);
   const client = getHttpClient();
+  const identity = normalizedMainAccountId
+    ? { main_account_id: Number(normalizedMainAccountId) }
+    : { shop_id: Number(normalizedShopId) };
 
   const response = await client.post(path, {
     partner_id: config.partnerId,
-    shop_id: Number(shopId),
+    ...identity,
     code: String(code),
     timestamp,
     sign,
@@ -197,6 +200,11 @@ async function saveShopTokens({
     refreshToken,
     accessTokenExpiresAt: expiresAt,
     lastTokenUpdatedAt: new Date(),
+    lastConnectedAt: new Date(),
+    status: "connected",
+    ...(rawData?.mainAccountId
+      ? { mainAccountId: String(rawData.mainAccountId), authorizationType: "main_account" }
+      : {}),
   };
 
   // Không lưu token thô vào log.
@@ -225,19 +233,26 @@ async function saveShopTokens({
 // =====================================================
 
 async function handleShopeeCallback(query = {}) {
-  const { code, shop_id: shopId, error, message } = query;
+  const {
+    code,
+    shop_id: shopId,
+    main_account_id: mainAccountId,
+    error,
+    message,
+  } = query;
 
   if (error) {
     throw new Error(message || error || "Người dùng từ chối kết nối Shopee");
   }
 
-  if (!code || !shopId) {
-    throw new Error("Callback Shopee thiếu code hoặc shop_id");
+  if (!code || (Boolean(shopId) === Boolean(mainAccountId))) {
+    throw new Error("Callback Shopee cần code và chính xác một trong shop_id hoặc main_account_id.");
   }
 
   const tokenData = await exchangeAuthorizationCode({
     code,
     shopId,
+    mainAccountId,
   });
 
   const accessToken = tokenData.access_token;
@@ -247,18 +262,42 @@ async function handleShopeeCallback(query = {}) {
     throw new Error("Shopee không trả về access_token hoặc refresh_token");
   }
 
-  const savedShop = await saveShopTokens({
-    shopId: tokenData.shop_id || shopId,
-    accessToken,
-    refreshToken,
-    expireIn: tokenData.expire_in,
-  });
+  // Main Account có thể ủy quyền nhiều shop trong một lần.
+  // Lưu từng shop thành một bản ghi riêng để token refresh và đồng bộ
+  // tiếp tục hoạt động độc lập theo shopId.
+  const authorizedShopIds = Array.isArray(tokenData.shop_id_list)
+    ? tokenData.shop_id_list.map((id) => String(id)).filter(Boolean)
+    : [];
+  const shopIds = [...new Set(
+    (authorizedShopIds.length
+      ? authorizedShopIds
+      : [tokenData.shop_id || shopId])
+      .map((id) => String(id || "").trim())
+      .filter(Boolean),
+  )];
+
+  if (!shopIds.length) {
+    throw new Error("Shopee không trả về shop_id hoặc shop_id_list sau khi ủy quyền.");
+  }
+
+  const savedShops = [];
+  for (const authorizedShopId of shopIds) {
+    const savedShop = await saveShopTokens({
+      shopId: authorizedShopId,
+      accessToken,
+      refreshToken,
+      expireIn: tokenData.expire_in,
+      rawData: mainAccountId ? { mainAccountId } : null,
+    });
+    savedShops.push(savedShop);
+  }
 
   return {
     success: true,
-    shopId: String(tokenData.shop_id || shopId),
-    message: "Kết nối Shopee thành công",
-    shop: savedShop,
+    shopId: shopIds[0],
+    shopIds,
+    message: "Kết nối thành công " + shopIds.length + " gian hàng Shopee",
+    shops: savedShops,
   };
 }
 
