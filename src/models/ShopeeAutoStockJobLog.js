@@ -51,6 +51,8 @@ const shopeeAutoStockJobResultSchema = new mongoose.Schema(
 
 const shopeeAutoStockJobLogSchema = new mongoose.Schema(
   {
+    shopId: { type: String, default: "", index: true },
+
     // Loại chạy: cron hoặc manual
     trigger: {
       type: String,
@@ -131,6 +133,7 @@ const shopeeAutoStockJobLogSchema = new mongoose.Schema(
   },
 );
 
+shopeeAutoStockJobLogSchema.index({ shopId: 1, startedAt: -1 });
 shopeeAutoStockJobLogSchema.index({ startedAt: -1 });
 shopeeAutoStockJobLogSchema.index({ trigger: 1, startedAt: -1 });
 
