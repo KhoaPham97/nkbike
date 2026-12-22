@@ -25,6 +25,17 @@ const shopeeShopSchema = new mongoose.Schema(
       enum: ["connected", "disconnected", "error"],
       default: "connected",
     },
+    // Optional metadata for Shopee Main Account authorizations.
+    mainAccountId: {
+      type: String,
+      default: null,
+      index: true,
+    },
+    authorizationType: {
+      type: String,
+      enum: ["shop", "main_account"],
+      default: "shop",
+    },
     lastConnectedAt: Date,
     lastRefreshedAt: Date,
   },
