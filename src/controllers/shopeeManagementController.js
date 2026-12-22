@@ -18,7 +18,7 @@ function getErrorMessage(error) {
 }
 
 function getShopId(req) {
-  return String(req.body.shopId || req.query.shopId || "").trim();
+  return String(req.body?.shopId || req.query.shopId || req.query.shop_id || "").trim();
 }
 
 function getItemKey(itemId, modelId) {
@@ -49,13 +49,11 @@ exports.getShopsAsync = async (req, res) => {
 };
 exports.getSkuMappings = async (req, res) => {
   try {
-    const { shopId, keyword, status } = req.query;
+    const { keyword, status } = req.query;
+    const shopId = getShopId(req);
+    if (!shopId) return res.status(400).json({ success: false, message: "Vui lòng chọn gian hàng Shopee." });
 
-    const filter = {};
-
-    if (shopId) {
-      filter.shopId = String(shopId);
-    }
+    const filter = { shopId };
 
     if (status === "active") {
       filter.isActive = true;
@@ -229,9 +227,11 @@ exports.saveSkuMapping = async (req, res) => {
 exports.disableSkuMapping = async (req, res) => {
   try {
     const { id } = req.params;
+    const shopId = getShopId(req);
+    if (!shopId) return res.status(400).json({ success: false, message: "Vui lòng chọn gian hàng Shopee." });
 
-    const mapping = await ShopeeSkuMapping.findByIdAndUpdate(
-      id,
+    const mapping = await ShopeeSkuMapping.findOneAndUpdate(
+      { _id: id, shopId },
       {
         $set: {
           isActive: false,
