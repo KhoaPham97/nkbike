@@ -204,12 +204,18 @@ const enrichOrdersWithCost = async (orders = []) => {
 const syncOrdersAsync = async (req, res) => {
   try {
     const shopId = normalizeShopId(req.body?.shopId);
+    if (!shopId) {
+      return res.status(400).json({
+        success: false,
+        message: "Vui lòng chọn gian hàng Shopee trước khi đồng bộ.",
+      });
+    }
 
     // -------------------------------------------------
     // SYNC ONE SHOP
     // -------------------------------------------------
 
-    if (shopId) {
+    {
       const shop = await ShopeeShop.findOne({
         shopId,
         status: "connected",
@@ -317,15 +323,15 @@ const getOrdersAsync = async (req, res) => {
 
     const pagination = buildPagination(page, limit);
 
-    const filter = {};
-
-    // -------------------------------------------------
-    // SHOP FILTER
-    // -------------------------------------------------
-
-    if (shopId) {
-      filter.shopId = normalizeShopId(shopId);
+    const normalizedShopId = normalizeShopId(shopId);
+    if (!normalizedShopId) {
+      return res.status(400).json({
+        success: false,
+        message: "Vui lòng chọn gian hàng Shopee.",
+      });
     }
+
+    const filter = { shopId: normalizedShopId };
 
     // -------------------------------------------------
     // ORDER STATUS
@@ -444,18 +450,14 @@ const getOrderDetailAsync = async (req, res) => {
 
     const shopId = normalizeShopId(req.query.shopId);
 
-    if (!orderSn) {
+    if (!orderSn || !shopId) {
       return res.status(400).json({
         success: false,
-        message: "Thiếu mã đơn Shopee",
+        message: "Thiếu mã đơn hoặc gian hàng Shopee.",
       });
     }
 
-    const filter = { orderSn };
-
-    if (shopId) {
-      filter.shopId = shopId;
-    }
+    const filter = { orderSn, shopId };
 
     const order = await ShopeeOrder.findOne(filter).lean();
 
