@@ -329,6 +329,7 @@ async function processOneOrder(order) {
 async function processOrders({
   trigger = "cron",
   orderSns = null,
+  shopId = "",
   batchSize = 100,
 } = {}) {
   // Chặn chạy trùng trong cùng Node.js process.
@@ -365,6 +366,7 @@ async function processOrders({
 
   try {
     log = await ShopeeAutoStockJobLog.create({
+      shopId: String(shopId || ""),
       trigger,
       status: "running",
       startedAt,
@@ -388,6 +390,7 @@ async function processOrders({
     const query = {
       orderStatus: "COMPLETED",
       stockDeducted: { $ne: true },
+      ...(shopId ? { shopId: String(shopId) } : {}),
     };
 
     if (Array.isArray(orderSns)) {
