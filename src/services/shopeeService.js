@@ -168,13 +168,22 @@ async function exchangeAuthorizationCode({ code, shopId, mainAccountId }) {
     ? { main_account_id: Number(normalizedMainAccountId) }
     : { shop_id: Number(normalizedShopId) };
 
-  const response = await client.post(path, {
-    partner_id: config.partnerId,
-    ...identity,
-    code: String(code),
-    timestamp,
-    sign,
-  });
+  // Shopee yêu cầu partner_id, timestamp và sign nằm trên QUERY STRING.
+  // Body chỉ chứa code và định danh shop/Main Account.
+  const response = await client.post(
+    path,
+    {
+      ...identity,
+      code: String(code),
+    },
+    {
+      params: {
+        partner_id: Number(config.partnerId),
+        timestamp,
+        sign,
+      },
+    },
+  );
 
   return extractShopeeResponse(response);
 }
