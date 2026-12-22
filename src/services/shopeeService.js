@@ -249,35 +249,56 @@ async function handleShopeeCallback(query = {}) {
     throw new Error("Callback Shopee cần code và chính xác một trong shop_id hoặc main_account_id.");
   }
 
-  const tokenData = await exchangeAuthorizationCode({
+  const tokenResponse = await exchangeAuthorizationCode({
     code,
     shopId,
     mainAccountId,
   });
 
-  const accessToken = tokenData.access_token;
-  const refreshToken = tokenData.refresh_token;
+  // Một số lớp proxy/SDK bọc payload trong response; chuẩn hóa trước
+  // khi đọc token và danh sách gian hàng.
+  const tokenData = tokenResponse?.response || tokenResponse;
+  const accessToken = tokenData?.access_token;
+  const refreshToken = tokenData?.refresh_token;
 
   if (!accessToken || !refreshToken) {
-    throw new Error("Shopee không trả về access_token hoặc refresh_token");
+    throw new Error(
+      "Shopee không trả về access_token hoặc refresh_token hợp lệ sau khi đổi authorization code.",
+    );
   }
 
-  // Main Account có thể ủy quyền nhiều shop trong một lần.
-  // Lưu từng shop thành một bản ghi riêng để token refresh và đồng bộ
-  // tiếp tục hoạt động độc lập theo shopId.
+  // Main Account trả về shop_id_list (mảng ID số). Shop authorization
+  // thông thường trả shop_id đơn. Luôn ưu tiên danh sách Shopee trả về,
+  // sau đó mới fallback về shop_id của callback cho luồng shop thường.
+  const normalizeShopId = (value) => {
+    if (value && typeof value === "object") {
+      value = value.shop_id ?? value.shopId ?? value.id;
+    }
+    const id = String(value ?? "").trim();
+    return /^\\d+$/.test(id) ? id : "";
+  };
+
   const authorizedShopIds = Array.isArray(tokenData.shop_id_list)
-    ? tokenData.shop_id_list.map((id) => String(id)).filter(Boolean)
+    ? tokenData.shop_id_list.map(normalizeShopId).filter(Boolean)
     : [];
+
+  const callbackShopId = normalizeShopId(shopId);
+  const responseShopId = normalizeShopId(tokenData.shop_id);
   const shopIds = [...new Set(
-    (authorizedShopIds.length
+    authorizedShopIds.length
       ? authorizedShopIds
-      : [tokenData.shop_id || shopId])
-      .map((id) => String(id || "").trim())
-      .filter(Boolean),
+      : [responseShopId || callbackShopId].filter(Boolean),
   )];
 
+  // Không được nhầm main_account_id thành shop_id. Nếu Shopee không trả
+  // shop_id_list cho Main Account thì báo lỗi rõ ràng để callback không
+  // hiển thị thành công giả.
   if (!shopIds.length) {
-    throw new Error("Shopee không trả về shop_id hoặc shop_id_list sau khi ủy quyền.");
+    throw new Error(
+      mainAccountId
+        ? "Shopee xác thực Main Account nhưng không trả về shop_id_list. Không có gian hàng nào được lưu."
+        : "Shopee không trả về shop_id hợp lệ; không có gian hàng nào được lưu.",
+    );
   }
 
   const savedShops = [];
@@ -289,8 +310,23 @@ async function handleShopeeCallback(query = {}) {
       expireIn: tokenData.expire_in,
       rawData: mainAccountId ? { mainAccountId } : null,
     });
+    if (!savedShop || String(savedShop.shopId) !== authorizedShopId) {
+      throw new Error(`Không xác nhận được việc lưu gian hàng Shopee ${authorizedShopId} vào database.`);
+    }
     savedShops.push(savedShop);
   }
+
+  if (savedShops.length !== shopIds.length) {
+    throw new Error("Số gian hàng lưu được không khớp số gian hàng Shopee đã cấp quyền.");
+  }
+
+  console.info("[SHOPEE OAUTH] Authorized shops persisted", {
+    authorizationType: mainAccountId ? "main_account" : "shop",
+    mainAccountId: mainAccountId ? String(mainAccountId) : null,
+    callbackShopId: callbackShopId || null,
+    authorizedShopIds: shopIds,
+    savedShopIds: savedShops.map((shop) => String(shop.shopId)),
+  });
 
   return {
     success: true,
