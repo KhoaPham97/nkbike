@@ -257,6 +257,9 @@ exports.shopeeCallback = async (req, res) => {
     if (result?.shopId) {
       redirectUrl.searchParams.set("shopId", String(result.shopId));
     }
+    if (Array.isArray(result?.shopIds) && result.shopIds.length) {
+      redirectUrl.searchParams.set("shopIds", result.shopIds.join(","));
+    }
 
     return res.redirect(redirectUrl.toString());
   } catch (error) {
