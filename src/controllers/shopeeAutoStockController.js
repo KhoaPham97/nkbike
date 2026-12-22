@@ -23,8 +23,12 @@ exports.getAutoStockOrdersAsync = async (req, res) => {
     const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 500);
     const page = Math.max(Number(req.query.page) || 1, 1);
 
+    const shopId = String(req.query.shopId || req.query.shop_id || "").trim();
+    if (!shopId) return res.status(400).json({ success: false, message: "Vui lòng chọn gian hàng Shopee." });
+
     const query = {
       orderStatus: "COMPLETED",
+      shopId,
     };
 
     const [orders, total] = await Promise.all([
@@ -92,18 +96,23 @@ exports.getAutoStockOrdersAsync = async (req, res) => {
 
 exports.getAutoStockHistoryAsync = async (req, res) => {
   try {
+    const shopId = String(req.query.shopId || req.query.shop_id || "").trim();
+    if (!shopId) return res.status(400).json({ success: false, message: "Vui lòng chọn gian hàng Shopee." });
     const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 200);
 
-    const history = await ShopeeAutoStockJobLog.find({})
+    const history = await ShopeeAutoStockJobLog.find({
+      $or: [{ shopId }, { shopId: { $in: ["", null] }, "results.shopId": shopId }],
+    })
       .sort({ startedAt: -1 })
       .limit(limit)
       .lean();
 
     const formattedHistory = history.map((job) => {
-      const results = Array.isArray(job.results) ? job.results : [];
+      const results = (Array.isArray(job.results) ? job.results : []).filter((item) => String(item.shopId || "") === shopId);
 
       return {
         ...job,
+        shopId,
 
         // Giữ nguyên toàn bộ dữ liệu từng đơn
         results: results.map((item) => ({
@@ -247,9 +256,12 @@ exports.updateAutoStockSettingsAsync = async (req, res) => {
 
 exports.runAutoStockNowAsync = async (req, res) => {
   try {
+    const shopId = String(req.body?.shopId || req.query.shopId || "").trim();
+    if (!shopId) return res.status(400).json({ success: false, message: "Vui lòng chọn gian hàng Shopee." });
     const settings = await getAutoStockSettings();
 
     const result = await processOrders({
+      shopId,
       trigger: "manual",
       batchSize: settings?.batchSize || 100,
     });
@@ -284,6 +296,8 @@ exports.runAutoStockNowAsync = async (req, res) => {
 
 exports.processSelectedOrdersAsync = async (req, res) => {
   try {
+    const shopId = String(req.body?.shopId || "").trim();
+    if (!shopId) return res.status(400).json({ success: false, message: "Vui lòng chọn gian hàng Shopee." });
     const orderSns = req.body.orderSns;
 
     if (!Array.isArray(orderSns) || orderSns.length === 0) {
@@ -314,6 +328,7 @@ exports.processSelectedOrdersAsync = async (req, res) => {
     }
 
     const result = await processOrders({
+      shopId,
       trigger: "selected",
       orderSns: normalizedOrderSns,
       batchSize: normalizedOrderSns.length,
